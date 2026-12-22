@@ -272,7 +272,7 @@ export function createApp(options: {
       layout(
         { name: config.siteName, className: config.className },
         { person: c.get("person"), session: c.get("session"), waiting: c.get("session")?.admin ? store.countWaiting() : 0 },
-        { title, body },
+        { title, path: c.req.path, body },
       ),
       status,
     );

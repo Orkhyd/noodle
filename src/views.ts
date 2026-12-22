@@ -21,17 +21,16 @@ export const versionLabel = (name: string) => (/^\d/.test(name) ? `Version ${nam
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count > 1 ? many : one}`;
 
-function account({ person, session, waiting }: Viewer): Markup {
-  if (!person) return html`<a class="who" href="/connexion">Se connecter</a>`;
-  return html`<form method="post" action="/quitter" class="who">
-              ${session ? html`<a href="/moi">${session.name}</a>` : html`<a href="/connexion">${person.status === "refused" ? "Demande refusée" : "Demande en attente"}</a>`}
-              ${session ? html`<a href="/ia">Mon IA</a>` : ""}
-              ${session?.admin ? html`<a href="/personnes">Personnes${waiting ? html`<mark aria-label="${plural(waiting, "demande")}">${waiting}</mark>` : ""}</a>` : ""}
-              <button class="link">Se déconnecter</button>
-            </form>`;
+function menu({ person, session, waiting }: Viewer, here: (path: string) => Markup | string): Markup {
+  if (!person) return html`<a href="/connexion"${here("/connexion")}>Se connecter</a>`;
+  if (!session) return html`<a href="/connexion"${here("/connexion")}>${person.status === "refused" ? "Demande refusée" : "Demande en attente"}</a>`;
+  return html`<a href="/ia"${here("/ia")}>Mon IA</a>
+        ${session.admin ? html`<a href="/personnes"${here("/personnes")}>Personnes${waiting ? html`<mark aria-label="${plural(waiting, "demande")}">${waiting}</mark>` : ""}</a>` : ""}
+        <a class="me" href="/moi" aria-label="${session.name}, ton compte"${here("/moi")}>${session.name}</a>`;
 }
 
-export function layout(site: Site, viewer: Viewer, page: { title?: string; body: Markup }): Markup {
+export function layout(site: Site, viewer: Viewer, page: { title?: string; path: string; body: Markup }): Markup {
+  const here = (path: string) => (path === page.path ? raw(' aria-current="page"') : "");
   return html`<!doctype html>
 <html lang="fr">
 <head>
@@ -56,8 +55,8 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; body:
     <a class="brand" href="/"><img src="/favicon.svg?v=2" alt="" width="34" height="34">${site.name}</a>
     ${site.className ? html`<span class="class-name">${site.className}</span>` : ""}
     <div class="top-actions">
-      ${account(viewer)}
-      <a class="button" href="/ajouter">Ajouter un projet</a>
+      <nav class="menu" aria-label="Menu">${menu(viewer, here)}</nav>
+      <a class="button" href="/ajouter"${here("/ajouter")}>Ajouter<span> un projet</span></a>
     </div>
   </header>
   <main id="main">${page.body}</main>
@@ -241,6 +240,9 @@ export function signInPage(options: { next: string; adminName: string; error?: s
 const alertsButton = (pushKey: string, path: string, label: string, done: string) =>
   html`<div id="alerts" data-push-key="${pushKey}" data-path="${path}" data-label="${label}" data-done="${done}"></div>`;
 
+const googleAccount = (person: Member) => html`<p class="hint">Compte Google : ${person.email}</p>
+    <form method="post" action="/quitter"><button class="button quiet">Se déconnecter</button></form>`;
+
 export function decisionPage({ person, adminName, pushKey }: { person: Member; adminName: string; pushKey: string }): Markup {
   const admin = adminName || "l'admin du site";
   return html`<section class="narrow">
@@ -253,7 +255,7 @@ export function decisionPage({ person, adminName, pushKey }: { person: Member; a
             ${alertsButton(pushKey, "/connexion/alertes", "Me prévenir quand c'est accepté", "Tu recevras une notification ici dès que ta demande sera acceptée.")}`
     }
     <a class="button" href="/">Voir les projets</a>
-    <p class="hint">Compte Google : ${person.email}</p>
+    ${googleAccount(person)}
   </section>`;
 }
 
@@ -334,7 +336,7 @@ export function accountPage(options: { person: Member; value: string; error?: st
       })}
       <button class="button">Enregistrer</button>
     </form>
-    <p class="hint">Compte Google : ${person.email}</p>
+    ${googleAccount(person)}
   </section>`;
 }
 

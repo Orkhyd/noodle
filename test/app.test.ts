@@ -316,6 +316,28 @@ test("people and the admin can change the name that is shown", async () => {
   assert.match((await admin.send("/personnes")).body, /<strong>xXDarkXx Petit<\/strong> <span>affiché «\u00a0Thomas\u00a0»/);
 });
 
+test("the menu says where one is, and signing out is on the page of the account", async () => {
+  const { visitor } = setup();
+  const [admin, tom, lea] = [visitor(), visitor(), visitor()];
+  await admin.signIn(`Prof||${ADMIN}`);
+  await tom.join("Tom|Petit|tom@exemple.fr");
+  await lea.signIn("Léa");
+  const signOut = /<form method="post" action="\/quitter">/;
+  const header = (body: string) => body.slice(body.indexOf("<header"), body.indexOf("</header>"));
+  const current = (body: string) => [...header(body).matchAll(/href="([^"]+)"[^>]* aria-current="page"/g)].map(([, path]) => path);
+
+  for (const path of ["/ia", "/personnes", "/moi", "/ajouter"]) assert.deepEqual(current((await admin.send(path)).body), [path]);
+  assert.deepEqual(current((await tom.send("/")).body), []);
+  assert.deepEqual(current((await tom.send("/moi", { name: "" })).body), ["/moi"]);
+  assert.deepEqual(current((await lea.send("/connexion")).body), ["/connexion"]);
+
+  assert.doesNotMatch((await tom.send("/")).body, signOut);
+  assert.match((await tom.send("/moi")).body, signOut);
+  assert.match((await lea.send("/connexion")).body, signOut, "whoever waits can leave too");
+  await tom.send("/quitter", {});
+  assert.match(header((await tom.send("/")).body), /Se connecter/);
+});
+
 test("a picture that cannot be used is explained, and nothing is added", async () => {
   const { visitor, store } = setup();
   const zoe = visitor();
@@ -431,7 +453,7 @@ test("two people with the same first name are told apart everywhere, but only on
   await namesake.send("/ajouter", { url: "b.fr", title: "B" });
   assert.deepEqual(store.projects().map(({ author }) => author).sort(), ["Zoé D.", "Zoé M."]);
   const home = (await zoe.send("/")).body;
-  assert.match(home, /<a href="\/moi">Zoé M\.<\/a>/);
+  assert.match(home, /<a class="me" href="\/moi" aria-label="Zoé M\., ton compte">Zoé M\.<\/a>/);
   assert.match(home, /data-search="Zoé D\."/);
   assert.doesNotMatch(home, /Martin|Durand/);
   assert.match((await zoe.send("/ajouter", { url: "b.fr", title: "C" })).body, /Déjà ajouté : « B », par Zoé D\./);
