@@ -59,6 +59,14 @@ test("the preview browser keeps its sandbox", () => {
   assert.match(read("deploy.sh"), /node src\/check\.ts && docker compose up/, "deploy.sh: try the preview browser before replacing the site. Without it, a sandbox that does not start is only seen at the next project.");
 });
 
+test("previews show the still version of a site", () => {
+  assert.match(
+    read("src/browser.ts"),
+    /const COMMON: BrowserContextOptions = \{.*reducedMotion: "reduce".*\};/,
+    "src/browser.ts: keep reducedMotion in COMMON. A scene pinned while scrolling (perry.theilook.fr) leaves a large hole in the picture otherwise.",
+  );
+});
+
 test("a new address that changes something is closed to people who may not use it", async () => {
   const OPEN = ["/quitter", "/theme", "/abonnements", "/abonnements/liste", "/oauth/inscription", "/oauth/jeton"];
   const FOR_PEOPLE_WHO_WAIT = ["/connexion/alertes"];

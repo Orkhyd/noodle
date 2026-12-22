@@ -23,7 +23,7 @@ const FAILED_FOR = 30_000;
 const MAX_CACHE = 60_000_000;
 const PRIVATE_SETTING = /SECRET|TOKEN|PASSWORD|KEY|GOOGLE|ADMIN/i;
 const IMAGES_AT_ONCE = 3;
-const COMMON: BrowserContextOptions = { locale: "fr-FR", timezoneId: "Europe/Paris", acceptDownloads: false, serviceWorkers: "block" };
+const COMMON: BrowserContextOptions = { locale: "fr-FR", timezoneId: "Europe/Paris", acceptDownloads: false, serviceWorkers: "block", reducedMotion: "reduce" };
 
 /** Titles left over from project templates say nothing about the project. */
 const TEMPLATE_TITLE = /^(vite( \+ .+| app)?|react app|create next app|next\.js|document|untitled|home|index|my app|app)$/i;
