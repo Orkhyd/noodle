@@ -36,7 +36,7 @@ Being a showcase for people outside the class was offered as a goal and not chos
 - Browsing is open to anyone who has the address; search engines are asked not to index it. Adding needs a Google sign-in and, the first time, the admin's approval.
 - Authors come back to change a project, invite co-authors, replace the picture and announce a version.
 - The site can be installed on a phone. On iPhone and iPad, notifications only work once it is on the home screen.
-- It runs in Docker on the owner's own server, at https://noodle.orkhyd.com. `README.md` describes how it runs and how it is updated.
+- It runs in Docker on the owner's own server, at https://noodle.orkhyd.com. `docs/hosting.md` describes how it runs and how it is updated.
 
 ## Capabilities and Constraints
 
