@@ -13,7 +13,7 @@ const RIM = [0.14, 0.32, 0.5, 0.68, 0.86].map((along) => ({
 const STRIPE = new Path2D("M61.327,120.6L60.826,117.292C90.174,112.846 117.686,103.175 143.362,88.281L145.041,91.176C118.998,106.282 91.094,116.09 61.327,120.6Z");
 const EGG = new Path2D("M0 -56C30 -56 46 -18 46 10C46 38 26 56 0 56C-26 56 -46 38 -46 10C-46 -18 -30 -56 0 -56z");
 
-const GUARD = 1.2;
+const GUARD = 1200;
 const POUR = 0.55;
 const DROPS = 1.15;
 const SERVED = 60;
@@ -128,6 +128,7 @@ function serve({ svg, bowl, noodles, shapes }) {
   const unit = () => Math.min(1.15, Math.max(0.78, width / 1000));
   const perBand = () => Math.max(2, Math.floor(width / (236 * unit() * 0.78)));
   const toppings = pickToppings(perBand() * 2);
+  const served = performance.now();
   let sprites = 0;
   let density = 1;
   let time = calm.matches ? SERVED : 0;
@@ -157,7 +158,7 @@ function serve({ svg, bowl, noodles, shapes }) {
   }
 
   function bowlPose(home) {
-    const away = left === null ? smooth(time / 0.75) : 1 - smooth((leaving - 1.25) / 0.6);
+    const away = left === null ? smooth(time / 0.75) : left.away * (1 - smooth((leaving - 1.25) / 0.6));
     const size = Math.min(2, Math.max(1.3, width / 620));
     const start = { x: home.x + (CENTRE.x * home.width) / LOGO, y: home.y + (CENTRE.y * home.width) / LOGO };
     const sway = calm.matches ? 0 : Math.sin(time * 1.7) * 0.05;
@@ -304,9 +305,9 @@ function serve({ svg, bowl, noodles, shapes }) {
   }
 
   function slurp() {
-    if (left !== null || time < GUARD) return;
+    if (left !== null || performance.now() - served < GUARD) return;
     if (calm.matches) return clear();
-    left = { time, falling: time - POUR, rise: smooth((time - POUR - 0.45) / 2.3) };
+    left = { time, away: smooth(time / 0.75), falling: Math.max(0, time - POUR), rise: smooth((time - POUR - 0.45) / 2.3) };
   }
 
   const refit = () => {
