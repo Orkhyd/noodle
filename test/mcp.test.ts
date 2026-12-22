@@ -351,6 +351,7 @@ test("an AI is told how to make the pictures, and sends the ones it took", async
   const zoe = await connect("zoe");
   const { instructions } = await read(await post(zoe.access, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } }));
   for (const step of [/3 or 4/, /Choose the screens first/, /1280x800, or 390x844/, /get_upload_address/, /photograph_page/, /Look at every picture/, /No real name/]) assert.match(instructions, step);
+  assert.match(instructions, /wait for their yes before add_project or update_project/, "the page is public at once: nobody should find out there what their AI wrote");
 
   await zoe.call("add_project", { url: "a.fr", title: "A" });
   const addressOf = async (id = 1) => /https:\/\/noodle\.test(\/images\/\S+)/.exec((await zoe.call("get_upload_address", { id })).text)?.[1] ?? "";
@@ -364,7 +365,7 @@ test("an AI is told how to make the pictures, and sends the ones it took", async
   const sent = await send(address, picture("one"), picture("two"));
   const names = () => store.project(1)?.ownImages ?? [];
   assert.deepEqual([sent.status, names().length], [200, 2]);
-  assert.ok(names().every((name) => sent.text.includes(name)));
+  assert.ok(names().every((name) => sent.text.includes(`${name}: ${SITE}/apercus/1/${name}\n`)), "the AI opens these addresses to look at its pictures");
   const [listed] = JSON.parse((await zoe.call("list_my_projects")).text);
   assert.deepEqual(listed.pictures.map(({ id }: { id: string }) => id), names());
   assert.equal(await (await app.request(new URL(listed.pictures[1].address).pathname)).text(), "converted two");

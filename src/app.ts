@@ -475,7 +475,9 @@ export function createApp(options: {
       if (!openedBy(c)) return c.text(CLOSED, 404);
       const added = await arrangeImages(before.project.id, images, (current, sent) => [...current, ...sent]);
       if (!added) return c.text("The pictures could not be kept. Try again later.\n", 500);
-      return c.text(`Added to the project: ${added.join(", ")}\nSee them on ${config.siteUrl}/#projet-${before.project.id}\n`);
+      const { id } = before.project;
+      const addresses = added.map((name) => `${name}: ${config.siteUrl}/apercus/${id}/${name}\n`).join("");
+      return c.text(`Added to the project:\n${addresses}See them on ${config.siteUrl}/#projet-${id}\n`);
     },
   );
 
