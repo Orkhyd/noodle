@@ -363,6 +363,11 @@ test("the menu says where one is, and signing out is on the page of the account"
   assert.match(header((await tom.send("/")).body), /Se connecter/);
 });
 
+test("every page says where to contribute", async () => {
+  const { visitor } = setup();
+  for (const path of ["/", "/connexion", "/nulle-part"]) assert.match((await visitor().send(path)).body, /<footer[^>]*>Des trucs à changer\u00a0\? <a href="https:\/\/github\.com\/Orkhyd\/noodle"/, path);
+});
+
 test("anyone can choose the theme, and every page keeps it", async () => {
   const { visitor } = setup();
   const lea = visitor();

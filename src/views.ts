@@ -81,6 +81,7 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
     </div>
   </header>
   <main id="main">${page.body}</main>
+  <footer class="foot">Des trucs à changer\u00a0? <a href="https://github.com/Orkhyd/noodle" target="_blank" rel="noopener">Contribue sur GitHub</a></footer>
 </body>
 </html>`;
 }
