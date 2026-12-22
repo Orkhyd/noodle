@@ -1,12 +1,12 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
-  "files": { "includes": ["**", "!public/favicon.svg"] },
+  "files": { "includes": ["**", "!public/*.svg"] },
   "formatter": { "enabled": false },
   "assist": { "enabled": false },
   "linter": {
     "rules": {
-      "recommended": true,
+      "preset": "recommended",
       "complexity": { "noImportantStyles": "off" },
       "correctness": { "noUndeclaredVariables": "error", "noUnusedImports": "error", "noUnusedVariables": "error" },
       "style": { "noDescendingSpecificity": "off", "noNonNullAssertion": "off" },

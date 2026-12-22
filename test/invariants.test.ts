@@ -28,7 +28,7 @@ test("addresses typed by visitors are only opened through the guard", () => {
   const reserved: [pattern: RegExp, allowed: string[], fix: string][] = [
     [/from "node:(https?|http2|tls|dgram|dns)(\/\w+)?"/, ["src/guard.ts"], "Connect through src/guard.ts: it refuses the machines of the home network."],
     [/import (?!\{ isIP \}).* from "node:net"/, ["src/guard.ts"], "Connect through src/guard.ts: it refuses the machines of the home network."],
-    [/(?<![.\w])fetch\(/, [], "Do not fetch from the server: visit the page with src/browser.ts, which goes through src/guard.ts."],
+    [/(?<![.\w])fetch\(/, ["src/google.ts"], "Do not fetch from the server: visit the page with src/browser.ts, which goes through src/guard.ts."],
     [/from "playwright-core"/, ["src/browser.ts"], "Only src/browser.ts may start a browser: it sends all its traffic through src/guard.ts."],
     [/from "web-push"/, ["src/push.ts"], "Send notifications with src/push.ts: it only accepts the push services of browsers."],
   ];
@@ -37,6 +37,9 @@ test("addresses typed by visitors are only opened through the guard", () => {
       if (!allowed.includes(file)) assert.doesNotMatch(read(file), pattern, `${file}: ${fix}`);
     }
   }
+  assert.deepEqual(read("src/google.ts").match(/fetch\(\w+/g), ["fetch(tokens"], "src/google.ts: only ask Google's token address.");
+  assert.match(read("src/google.ts"), /const TOKENS = "https:\/\/oauth2\.googleapis\.com\/token";/);
+  assert.doesNotMatch(read("src/index.ts"), /tokens:/, "src/index.ts: leave out `tokens`, it is there for the tests.");
   const browser = read("src/browser.ts");
   assert.equal(browser.match(/chromium\.\w+\(/g)?.length, 1, "src/browser.ts: start the browser in one place, with the proxy.");
   for (const setting of ['proxy: { server: url, bypass: "<-loopback>" }', "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-quic", 'serviceWorkers: "block"']) {
@@ -45,16 +48,17 @@ test("addresses typed by visitors are only opened through the guard", () => {
 });
 
 test("a new address that changes something is closed to people who may not use it", async () => {
-  const OPEN = ["/rejoindre", "/quitter", "/abonnements", "/abonnements/liste"];
+  const OPEN = ["/quitter", "/abonnements", "/abonnements/liste"];
   const PUBLIC_PROJECT_PAGES = ["GET /projet/1/etat"];
   const shotsDir = mkdtempSync(join(tmpdir(), "noodle-"));
   const store = openStore(":memory:");
   const { app, stop } = createApp({
     store,
     visit: async () => null,
+    signIn: { address: ({ state }) => `https://google.test/?state=${state}`, identify: async ({ code }) => ({ googleId: code, email: `${code}@exemple.fr`, name: code, familyName: "" }) },
     push: async () => "sent",
     pushKey: "key",
-    config: { siteName: "Noodle", className: "", classCode: "sesame", adminCode: "patron", trustProxy: true, shotsDir },
+    config: { siteName: "Noodle", className: "", adminEmail: "prof@exemple.fr", shotsDir },
   });
   after(() => {
     stop();
@@ -64,25 +68,38 @@ test("a new address that changes something is closed to people who may not use i
 
   const send = (method: string, path: string, cookie = "", form: Record<string, string> = {}) =>
     app.request(path, { method, headers: { host: "localhost", cookie }, body: method === "GET" ? undefined : new URLSearchParams(form) });
-  const signIn = async (nom: string) =>
-    (await send("POST", "/rejoindre", "", { nom, code: "sesame" })).headers.getSetCookie()[0]?.split(";")[0] ?? "";
-  await send("POST", "/ajouter", await signIn("Zoé"), { url: "zoe.fr", title: "Zoé" });
+  const cookies = (reply: Response) => reply.headers.getSetCookie().map((line) => line.split(";")[0]);
+  const signIn = async (name: string, status: "waiting" | "accepted" | "refused") => {
+    const started = await send("GET", "/connexion/google");
+    const state = new URL(started.headers.get("location") ?? "").searchParams.get("state");
+    const back = await send("GET", `/connexion/retour?code=${name}&state=${state}`, cookies(started).join("; "));
+    store.decide(store.memberByGoogleId(name)!.id, status);
+    return cookies(back).find((cookie) => cookie?.startsWith("session=")) ?? "";
+  };
+  await send("POST", "/ajouter", await signIn("zoe", "accepted"), { url: "zoe.fr", title: "Zoé" });
   assert.equal(store.projects()[0]?.id, 1);
-  const tom = await signIn("Tom");
+  const tom = await signIn("tom", "accepted");
+  const outsiders = { stranger: "", "person who waits": await signIn("ines", "waiting"), "person who was refused": await signIn("max", "refused") };
 
   const routes = app.routes.filter(({ method }) => method !== "ALL").map(({ method, path }) => ({ method, path: path.replace(/:\w+(\{[^}]*\})?/g, "1") }));
   assert.ok(routes.length > 15);
   for (const { method, path } of routes) {
-    if (method !== "GET" && !OPEN.includes(path)) {
-      const reply = await send(method, path);
-      const refused = reply.status === 403 || reply.status === 404 || reply.headers.get("location")?.startsWith("/rejoindre");
-      assert.ok(refused, `${method} ${path} answers ${reply.status} to a stranger: check c.get("session") first, or add it to OPEN if everybody may use it.`);
+    for (const [who, cookie] of Object.entries(outsiders)) {
+      if (method === "GET" || OPEN.includes(path)) continue;
+      const reply = await send(method, path, cookie);
+      const refused = reply.status === 403 || reply.status === 404 || reply.headers.get("location")?.startsWith("/connexion");
+      assert.ok(refused, `${method} ${path} answers ${reply.status} to a ${who}: check c.get("session") first, or add it to OPEN if everybody may use it.`);
     }
     if (path.startsWith("/projet/") && !PUBLIC_PROJECT_PAGES.includes(`${method} ${path}`)) {
       const { status } = await send(method, path, tom);
       assert.equal(status, 404, `${method} ${path} answers ${status} to someone else than the author: take the project from owned(c).`);
     }
+    if (path.startsWith("/personnes")) {
+      const { status } = await send(method, path, tom);
+      assert.equal(status, 404, `${method} ${path} answers ${status} to someone else than the admin: check c.get("session")?.admin first.`);
+    }
   }
+  assert.deepEqual(store.members().map(({ status }) => status).sort(), ["accepted", "accepted", "refused", "waiting"]);
   assert.equal(store.projects().length, 1);
 });
 

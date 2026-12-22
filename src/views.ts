@@ -4,7 +4,8 @@ import type { Member, Project, ProjectInput, Version, VersionInput } from "./db.
 import { domainOf, kindOf, type Kind } from "./links.ts";
 
 type Markup = ReturnType<typeof html>;
-export type Session = Member & { admin: boolean };
+export type Session = Pick<Member, "id" | "name"> & { admin: boolean };
+export type Viewer = { person: Member | null; session: Session | null; waiting: number };
 export type Site = { name: string; className: string };
 export type FieldErrors = Partial<Record<keyof ProjectInput, string>>;
 
@@ -21,7 +22,16 @@ export const versionLabel = (name: string) => (/^\d/.test(name) ? `Version ${nam
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count > 1 ? many : one}`;
 
-export function layout(site: Site, session: Session | null, page: { title?: string; body: Markup }): Markup {
+function account({ person, session, waiting }: Viewer): Markup {
+  if (!person) return html`<a class="who" href="/connexion">Se connecter</a>`;
+  return html`<form method="post" action="/quitter" class="who">
+              ${session ? html`<span>${session.name}</span>` : html`<a href="/connexion">${person.status === "refused" ? "Demande refusée" : "Demande en attente"}</a>`}
+              ${session?.admin ? html`<a href="/personnes">Personnes${waiting ? html`<mark aria-label="${plural(waiting, "demande")}">${waiting}</mark>` : ""}</a>` : ""}
+              <button class="link">Se déconnecter</button>
+            </form>`;
+}
+
+export function layout(site: Site, viewer: Viewer, page: { title?: string; body: Markup }): Markup {
   return html`<!doctype html>
 <html lang="fr">
 <head>
@@ -44,14 +54,7 @@ export function layout(site: Site, session: Session | null, page: { title?: stri
     <a class="brand" href="/"><img src="/favicon.svg?v=2" alt="" width="34" height="34">${site.name}</a>
     ${site.className ? html`<span class="class-name">${site.className}</span>` : ""}
     <div class="top-actions">
-      ${
-        session
-          ? html`<form method="post" action="/quitter" class="who">
-              <span>${session.name}${session.admin ? " (admin)" : ""}</span>
-              <button class="link">Se déconnecter</button>
-            </form>`
-          : html`<a class="who" href="/rejoindre">Se connecter</a>`
-      }
+      ${account(viewer)}
       <a class="button" href="/ajouter">Ajouter un projet</a>
     </div>
   </header>
@@ -194,20 +197,59 @@ export function gallery(options: {
     <aside id="panel" aria-label="Projet sélectionné" data-push-key="${pushKey}"></aside>`;
 }
 
-export function joinPage(options: { name?: string; next: string; error?: string; className: string }): Markup {
+export function signInPage(options: { next: string; adminName: string; error?: string }): Markup {
+  const { next, adminName, error } = options;
   return html`<section class="narrow">
-    <h1>Entre avec le code de la classe</h1>
-    <p>Regarder est libre. Le code sert à ajouter un projet et à modifier les tiens.</p>
-    <form method="post" action="/rejoindre" class="fields">
-      <input type="hidden" name="suite" value="${options.next}">
-      ${options.error ? html`<p class="error" role="alert">${options.error}</p>` : ""}
-      <label for="nom">Ton prénom</label>
-      <input id="nom" name="nom" value="${options.name ?? ""}" required maxlength="40" autocomplete="nickname" aria-describedby="nom-aide">
-      <p class="hint" id="nom-aide">Il s'affiche à côté de tes projets. Reprends le même la prochaine fois pour les retrouver.</p>
-      <label for="code">Code de la classe</label>
-      <input id="code" name="code" type="password" required maxlength="200" autocomplete="current-password">
-      <button class="button">Entrer</button>
-    </form>
+    <h1>Se connecter</h1>
+    <p>Regarder et suivre des projets, c'est libre. Connecte-toi pour ajouter les tiens.</p>
+    ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
+    <a class="google" href="/connexion/google?suite=${next}"><img src="/google.svg" alt="" width="20" height="20">Continuer avec Google</a>
+    <p class="hint">La première fois, ${adminName || "l'admin du site"} doit accepter ta demande.</p>
+    <p class="hint">Ton prénom s'affiche à côté de tes projets. Ton nom et ton adresse e-mail ne sont visibles que par l'admin.</p>
+  </section>`;
+}
+
+export function decisionPage({ person, adminName }: { person: Member; adminName: string }): Markup {
+  const admin = adminName || "l'admin du site";
+  return html`<section class="narrow">
+    ${
+      person.status === "refused"
+        ? html`<h1>Ta demande n'a pas été acceptée</h1>
+            <p>Tu peux toujours regarder et suivre les projets. Si c'est une erreur, parles-en à ${admin}.</p>`
+        : html`<h1>Ta demande est envoyée</h1>
+            <p>Il reste à ${admin} de l'accepter. Reviens ensuite ici pour ajouter ton projet, sans te reconnecter.</p>`
+    }
+    <a class="button" href="/">Voir les projets</a>
+    <p class="hint">Compte Google : ${person.email}</p>
+  </section>`;
+}
+
+type Person = Member & { admin: boolean; projects: number };
+
+export function peoplePage(options: { people: Person[]; pushKey: string; now: number }): Markup {
+  const { people, pushKey, now } = options;
+  const act = (person: Person, action: "accepter" | "refuser", label: string, look: string) =>
+    html`<form method="post" action="/personnes/${person.id}/${action}"><button class="${look}" aria-label="${label} : ${person.fullName}">${label}</button></form>`;
+  const line = (person: Person, actions: Markup | string) => html`<li>
+      <div>
+        <p><strong>${person.fullName}</strong>${person.name === person.fullName ? "" : html` <span>affiché «\u00a0${person.name}\u00a0»</span>`}</p>
+        <p>${person.email || "Pas encore de compte Google"}${person.status === "waiting" ? `, ${shortDate(person.createdAt, now)}` : ""}${person.projects ? `, ${plural(person.projects, "projet")}` : ""}</p>
+      </div>
+      ${actions}
+    </li>`;
+  const group = (title: string, status: Member["status"], actions: (person: Person) => Markup | string, empty = "") => {
+    const members = people.filter((person) => person.status === status);
+    if (!members.length && !empty) return "";
+    return html`<h2>${title}</h2>${members.length ? html`<ul class="people">${members.map((person) => line(person, actions(person)))}</ul>` : html`<p class="hint">${empty}</p>`}`;
+  };
+  return html`<section class="narrow wide">
+    <h1>Personnes</h1>
+    <p>Seules les personnes que tu acceptes peuvent ajouter des projets.</p>
+    <div id="request-alerts" data-push-key="${pushKey}"></div>
+    ${group("Demandes", "waiting", (person) => html`<div class="choices">${act(person, "accepter", "Accepter", "button")}${act(person, "refuser", "Refuser", "button quiet")}</div>`, "Aucune demande en attente.")}
+    ${group("Acceptées", "accepted", (person) => (person.admin ? html`<span>Admin</span>` : act(person, "refuser", "Retirer l'accès", "link")))}
+    ${group("Refusées", "refused", (person) => act(person, "accepter", "Accepter", "link"))}
+    <p class="hint">Retirer l'accès à quelqu'un laisse ses projets en place : tu peux les retirer un par un depuis la liste.</p>
   </section>`;
 }
 

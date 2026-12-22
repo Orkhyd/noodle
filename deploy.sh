@@ -3,6 +3,9 @@
 set -eu
 cd "$(dirname "$0")"
 npm run verify
+ssh root@tower 'cd /mnt/user/appdata/bun-projects/noodle && for name in PUBLIC_URL GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET ADMIN_EMAIL; do
+  grep -q "^$name=." .env || { echo "$name is missing from .env on tower: the site would not start. Nothing was changed." >&2; exit 1; }
+done'
 tar -cz src public package.json package-lock.json Dockerfile docker-compose.yml .dockerignore .env.example README.md |
   ssh root@tower 'cd /mnt/user/appdata/bun-projects/noodle && rm -rf src public && tar -xz --no-same-owner && docker compose up -d --build --wait'
 node scripts/smoke.ts https://noodle.orkhyd.com

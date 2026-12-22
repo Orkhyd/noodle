@@ -1,36 +1,33 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { getConnInfo } from "@hono/node-server/conninfo";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, getSignedCookie, setCookie, setSignedCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
 import type { Visitor } from "./browser.ts";
-import type { Device, Project, ProjectInput, Store } from "./db.ts";
+import type { Device, Member, Project, ProjectInput, Store } from "./db.ts";
+import { newAttempt, type SignIn } from "./google.ts";
 import { domainOf, parseLink } from "./links.ts";
-import { type Push, readDevice } from "./push.ts";
-import { type FieldErrors, gallery, joinPage, layout, messagePage, projectForm, type Session, versionForm, versionLabel } from "./views.ts";
+import { type Message, type Push, readDevice } from "./push.ts";
+import { decisionPage, type FieldErrors, gallery, layout, messagePage, peoplePage, projectForm, type Session, signInPage, versionForm, versionLabel } from "./views.ts";
 
 export type Config = {
   siteName: string;
   className: string;
-  classCode: string;
-  adminCode: string;
-  /** Behind a reverse proxy, the visitor's address is the last one in X-Forwarded-For. */
-  trustProxy: boolean;
+  adminEmail: string;
   shotsDir: string;
 };
 
-type Env = { Variables: { session: Session | null } };
+type Env = { Variables: { person: Member | null; session: Session | null } };
 
 const YEAR = 365 * 24 * 3600;
 /** A visit ends after half an hour without opening the gallery. */
 const VISIT_GAP = 30 * 60_000;
-const MAX_FAILURES = 10;
-const FAILURE_WINDOW = 10 * 60_000;
+const TEN_MINUTES = 600;
+const MAX_WAITING = 200;
 /** Notifications sent at the same time. */
 const PUSH_BATCH = 20;
 
@@ -44,12 +41,15 @@ const NOTICES: Record<string, string> = {
 
 const EMPTY: ProjectInput = { url: "", title: "", description: "", madeWith: "", partners: "", codeUrl: "" };
 
-const digest = (value: string) => createHash("sha256").update(value).digest();
-const sameCode = (given: string, expected: string) => expected !== "" && timingSafeEqual(digest(given), digest(expected));
+function sameText(given: string, expected: string): boolean {
+  const [a, b] = [Buffer.from(given), Buffer.from(expected)];
+  return b.length > 0 && a.length === b.length && timingSafeEqual(a, b);
+}
 
 export function createApp(options: {
   store: Store;
   visit: Visitor;
+  signIn: SignIn;
   push: Push;
   /** Public half of the key that signs the notifications. */
   pushKey: string;
@@ -58,12 +58,12 @@ export function createApp(options: {
   /** Waits before trying again to reach a push service that did not answer. */
   retryAfter?: number[];
 }) {
-  const { store, visit, push, pushKey, config, now = Date.now, retryAfter = [10_000, 120_000] } = options;
+  const { store, visit, signIn, push, pushKey, config, now = Date.now, retryAfter = [10_000, 120_000] } = options;
   mkdirSync(config.shotsDir, { recursive: true });
 
-  // Changing either code signs everybody out.
-  const cookieKey = createHmac("sha256", store.secret()).update(`${config.classCode}\n${config.adminCode}`).digest("hex");
-  const failures = new Map<string, { count: number; since: number }>();
+  const cookieKey = createHmac("sha256", store.secret()).update("google").digest("hex");
+  const isAdmin = (member: Member) => config.adminEmail !== "" && member.googleId !== null && member.email === config.adminEmail;
+  const adminName = () => store.memberByEmail(config.adminEmail)?.name ?? "";
   const shotPath = (id: number) => join(config.shotsDir, `${id}.jpg`);
   let stopped = false;
 
@@ -87,6 +87,28 @@ export function createApp(options: {
       if (!stopped) store.shotDone(id, null);
     });
 
+  async function deliver(devices: Device[], message: Message, wanted: () => boolean): Promise<boolean> {
+    let waiting = devices;
+    for (const delay of [0, ...retryAfter]) {
+      if (delay) await new Promise((done) => setTimeout(done, delay).unref());
+      const failed: Device[] = [];
+      for (let i = 0; i < waiting.length; i += PUSH_BATCH) {
+        // Interrupted by a shutdown: it is sent again at the next start. Or announced by mistake, and removed.
+        if (stopped || !wanted()) return false;
+        const batch = waiting.slice(i, i + PUSH_BATCH);
+        const results = await Promise.all(batch.map((device) => push(device, message)));
+        if (stopped) return false;
+        batch.forEach((device, index) => {
+          if (results[index] === "gone") store.forgetDevice(device.endpoint);
+          if (results[index] === "failed") failed.push(device);
+        });
+      }
+      waiting = failed;
+      if (waiting.length === 0) break;
+    }
+    return !stopped;
+  }
+
   /** Tells everybody who follows the project. */
   async function notify(versionId: number): Promise<void> {
     const version = store.version(versionId);
@@ -100,39 +122,28 @@ export function createApp(options: {
       // If a restart sends it twice, the second one replaces the first.
       tag: `version-${version.id}`,
     };
-    let waiting = store.followers(project.id);
-    for (const delay of [0, ...retryAfter]) {
-      if (delay) await new Promise((done) => setTimeout(done, delay).unref());
-      const failed: Device[] = [];
-      for (let i = 0; i < waiting.length; i += PUSH_BATCH) {
-        // Interrupted by a shutdown: it is sent again at the next start. Or announced by mistake, and removed.
-        if (stopped || !store.version(versionId)) return;
-        const batch = waiting.slice(i, i + PUSH_BATCH);
-        const results = await Promise.all(batch.map((device) => push(device, message)));
-        if (stopped) return;
-        batch.forEach((device, index) => {
-          if (results[index] === "gone") store.forgetDevice(device.endpoint);
-          if (results[index] === "failed") failed.push(device);
-        });
-      }
-      waiting = failed;
-      if (waiting.length === 0) break;
-    }
-    if (!stopped) store.versionNotified(versionId);
+    if (await deliver(store.followers(project.id), message, () => !!store.version(versionId))) store.versionNotified(versionId);
   }
   const startNotifying = (versionId: number) =>
     void notify(versionId).catch((error) => console.error(`Notifications for version ${versionId} were not all sent`, error));
+
+  const announceRequest = (member: Member) =>
+    void deliver(
+      store.requestDevices(config.adminEmail),
+      { title: `${member.fullName} veut rejoindre ${config.siteName}`, body: member.email, url: "/personnes", tag: `demande-${member.id}` },
+      () => store.member(member.id)?.status === "waiting",
+    ).catch((error) => console.error(`The admin was not told about request ${member.id}`, error));
 
   const app = new Hono<Env>();
   const isHttps = (c: Context) =>
     c.req.header("x-forwarded-proto")?.split(",")[0] === "https" || c.req.url.startsWith("https:");
   const cookieOptions = (c: Context) =>
     ({ path: "/", httpOnly: true, sameSite: "Lax", secure: isHttps(c), maxAge: YEAR }) as const;
-  const page = (c: Context<Env>, title: string, body: Parameters<typeof layout>[2]["body"], status: 200 | 400 | 403 | 404 | 429 = 200) =>
+  const page = (c: Context<Env>, title: string, body: Parameters<typeof layout>[2]["body"], status: 200 | 400 | 404 | 503 = 200) =>
     c.html(
       layout(
         { name: config.siteName, className: config.className },
-        c.get("session"),
+        { person: c.get("person"), session: c.get("session"), waiting: c.get("session")?.admin ? store.countWaiting() : 0 },
         { title, body },
       ),
       status,
@@ -202,9 +213,10 @@ export function createApp(options: {
 
   app.use(async (c, next) => {
     const value = await getSignedCookie(c, cookieKey, "session");
-    const [id, role] = value ? value.split(".") : [];
-    const member = id ? store.member(Number(id)) : undefined;
-    c.set("session", member ? { ...member, admin: role === "admin" } : null);
+    const person = (value && store.member(Number(value))) || null;
+    const admin = !!person && isAdmin(person);
+    c.set("person", person);
+    c.set("session", person && (admin || person.status === "accepted") ? { id: person.id, name: person.name, admin } : null);
     await next();
   });
 
@@ -234,35 +246,45 @@ export function createApp(options: {
 
   const nextPage = (value: unknown) => (value === "/ajouter" ? "/ajouter" : "/");
 
-  app.get("/rejoindre", (c) => {
-    if (c.get("session")) return c.redirect(nextPage(c.req.query("suite")));
-    return page(c, "Se connecter", joinPage({ next: nextPage(c.req.query("suite")), className: config.className }));
+  app.get("/connexion", (c) => {
+    c.header("Cache-Control", "no-store");
+    const next = nextPage(c.req.query("suite"));
+    if (c.get("session")) return c.redirect(next);
+    const person = c.get("person");
+    if (person) return page(c, "Ta demande", decisionPage({ person, adminName: adminName() }));
+    return page(c, "Se connecter", signInPage({ next, adminName: adminName() }));
   });
 
-  app.post("/rejoindre", async (c) => {
-    const body = await c.req.parseBody();
-    const name = text(body.nom, 40);
-    const code = String(body.code ?? "").trim();
-    const next = nextPage(body.suite);
-    const refuse = (error: string, status: 400 | 403 | 429) =>
-      page(c, "Se connecter", joinPage({ name, next, error, className: config.className }), status);
+  app.get("/connexion/google", async (c) => {
+    const attempt = newAttempt();
+    const value = [attempt.state, attempt.verifier, nextPage(c.req.query("suite"))].join(".");
+    await setSignedCookie(c, "connexion", value, cookieKey, { ...cookieOptions(c), path: "/connexion", maxAge: TEN_MINUTES });
+    return c.redirect(signIn.address(attempt));
+  });
 
-    const forwarded = config.trustProxy ? c.req.header("x-forwarded-for")?.split(",").at(-1)?.trim() : undefined;
-    const address = forwarded || clientAddress(c);
-    const at = now();
-    for (const [key, entry] of failures) if (at - entry.since > FAILURE_WINDOW) failures.delete(key);
-    const failed = failures.get(address);
-    if (failed && failed.count >= MAX_FAILURES) return refuse("Trop d'essais. Réessaie dans dix minutes.", 429);
+  app.get("/connexion/retour", async (c) => {
+    const attempt = await getSignedCookie(c, cookieKey, "connexion");
+    deleteCookie(c, "connexion", { path: "/connexion" });
+    if (!attempt && c.get("person")) return c.redirect("/connexion");
+    const [state = "", verifier = "", next] = attempt ? attempt.split(".") : [];
+    const refuse = (error: string, status: 400 | 503 = 400) =>
+      page(c, "Se connecter", signInPage({ next: nextPage(next), adminName: adminName(), error }), status);
 
-    if (!name) return refuse("Indique ton prénom.", 400);
-    const admin = sameCode(code, config.adminCode);
-    if (!admin && !sameCode(code, config.classCode)) {
-      failures.set(address, { count: (failed?.count ?? 0) + 1, since: failed?.since ?? at });
-      return refuse("Ce n'est pas le code de la classe. Vérifie-le et réessaie.", 403);
-    }
-    const member = store.joinAs(name, at);
-    await setSignedCookie(c, "session", `${member.id}.${admin ? "admin" : "membre"}`, cookieKey, cookieOptions(c));
-    return c.redirect(next, 303);
+    if (!sameText(c.req.query("state") ?? "", state)) return refuse("Cette connexion a expiré. Recommence.");
+    if (c.req.query("error")) return refuse("La connexion avec Google a été annulée.");
+    const identity = await signIn.identify({ code: c.req.query("code") ?? "", verifier }).catch((error) => {
+      console.error("Google could not be asked who is signing in", error);
+      return null;
+    });
+    if (!identity) return refuse("Google n'a pas confirmé ton compte. Réessaie.");
+
+    const admin = config.adminEmail !== "" && identity.email === config.adminEmail;
+    const known = store.memberByGoogleId(identity.googleId);
+    if (!known && !admin && store.countWaiting() >= MAX_WAITING) return refuse("Trop de demandes sont en attente. Réessaie plus tard.", 503);
+    const member = store.signIn(identity, admin, now());
+    if (!known && !admin) announceRequest(member);
+    await setSignedCookie(c, "session", String(member.id), cookieKey, cookieOptions(c));
+    return c.redirect(member.status === "accepted" ? nextPage(next) : "/connexion");
   });
 
   app.post("/quitter", (c) => {
@@ -303,13 +325,13 @@ export function createApp(options: {
   const alreadyThere = (project: Project) => `Déjà ajouté : « ${project.title} », par ${project.author}.`;
 
   app.get("/ajouter", (c) => {
-    if (!c.get("session")) return c.redirect("/rejoindre?suite=/ajouter");
+    if (!c.get("session")) return c.redirect("/connexion?suite=/ajouter");
     return page(c, "Ajouter un projet", projectForm({ values: EMPTY, errors: {} }));
   });
 
   app.post("/ajouter", async (c) => {
     const session = c.get("session");
-    if (!session) return c.redirect("/rejoindre?suite=/ajouter", 303);
+    if (!session) return c.redirect("/connexion?suite=/ajouter", 303);
     const { values, errors } = await readForm(c);
     if (Object.keys(errors).length) return page(c, "Ajouter un projet", projectForm({ values, errors }), 400);
     const id = store.add(values, session.id, now());
@@ -440,12 +462,40 @@ export function createApp(options: {
     if (!project) return c.json({ error: "Ce projet a été retiré." }, 404);
     if (body.suivre !== "oui") store.unfollow(device.endpoint, project.id);
     else if (!store.follow(device, project.id, now())) return c.json({ error: "Trop de navigateurs sont déjà abonnés." }, 503);
-    return c.json({ projets: store.followedBy(device.endpoint) });
+    return c.json({ projets: store.followedBy(device.endpoint), demandes: store.alertedToRequests(device.endpoint) });
   });
 
   app.post("/abonnements/liste", async (c) => {
-    const { endpoint } = await c.req.parseBody();
-    return c.json({ projets: store.followedBy(String(endpoint)) });
+    const endpoint = String((await c.req.parseBody()).endpoint);
+    return c.json({ projets: store.followedBy(endpoint), demandes: store.alertedToRequests(endpoint) });
+  });
+
+  app.get("/personnes", (c) => {
+    if (!c.get("session")?.admin) return notFound(c);
+    c.header("Cache-Control", "no-store");
+    const projects = Map.groupBy(store.projects(), (project) => project.memberId);
+    const people = store.members().map((member) => ({ ...member, admin: isAdmin(member), projects: projects.get(member.id)?.length ?? 0 }));
+    return page(c, "Personnes", peoplePage({ people, pushKey, now: now() }));
+  });
+
+  for (const [action, status] of [["accepter", "accepted"], ["refuser", "refused"]] as const) {
+    app.post(`/personnes/:id{[0-9]+}/${action}`, (c) => {
+      const member = c.get("session")?.admin ? store.member(Number(c.req.param("id"))) : undefined;
+      if (!member || isAdmin(member)) return notFound(c);
+      store.decide(member.id, status);
+      return c.redirect("/personnes", 303);
+    });
+  }
+
+  app.post("/personnes/alertes", async (c) => {
+    const session = c.get("session");
+    if (!session?.admin) return notFound(c);
+    const body = await c.req.parseBody();
+    const device = readDevice(body);
+    if (!device) return c.json({ error: "Les notifications de ce navigateur ne sont pas prises en charge." }, 400);
+    if (body.suivre !== "oui") store.stopRequestAlerts(device.endpoint);
+    else if (!store.alertRequests(device, session.id, now())) return c.json({ error: "Trop de navigateurs sont déjà abonnés." }, 503);
+    return c.json({ projets: store.followedBy(device.endpoint), demandes: store.alertedToRequests(device.endpoint) });
   });
 
   app.notFound((c) => notFound(c as Context<Env>));
@@ -472,12 +522,4 @@ function text(value: unknown, max: number): string {
 function lines(value: unknown, max: number): string {
   if (typeof value !== "string") return "";
   return value.split(/\r?\n/).map((line) => text(line, max)).filter(Boolean).join("\n").slice(0, max).trim();
-}
-
-function clientAddress(c: Context): string {
-  try {
-    return getConnInfo(c).remote.address ?? "unknown";
-  } catch {
-    return "unknown";
-  }
 }

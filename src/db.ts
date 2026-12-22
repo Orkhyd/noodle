@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import type { Identity } from "./google.ts";
 
-export type Member = { id: number; name: string };
+export type Status = "waiting" | "accepted" | "refused";
+export type Member = { id: number; name: string; fullName: string; email: string; status: Status; googleId: string | null; createdAt: number };
 
 export type Project = {
   id: number;
@@ -36,22 +38,40 @@ const SELECT = `
          p.shot_at AS shotAt, p.shot_pending AS shotPending
   FROM projects p JOIN members m ON m.id = p.member_id`;
 
+const MEMBERS = "SELECT id, name, full_name AS fullName, email, status, google_id AS googleId, created_at AS createdAt FROM members";
+const MEMBER_COLUMNS = `(
+      id INTEGER PRIMARY KEY,
+      google_id TEXT UNIQUE,
+      name TEXT NOT NULL,
+      full_name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('waiting', 'accepted', 'refused')),
+      created_at INTEGER NOT NULL
+    )`;
+
 const VERSIONS = "SELECT id, project_id AS projectId, name, changes, created_at AS createdAt FROM versions";
 /** Far more than a class needs: only there to stop someone from filling the disk. */
 const MAX_DEVICES = 5000;
 
 export function openStore(path: string) {
   const db = new DatabaseSync(path);
+  db.exec("PRAGMA journal_mode = WAL");
+  const madeForNames = db.prepare("SELECT 1 FROM pragma_table_info('members') WHERE name = 'name_key'").get();
+  if (madeForNames) {
+    db.exec(`
+      PRAGMA foreign_keys = OFF;
+      BEGIN;
+      CREATE TABLE members_with_google ${MEMBER_COLUMNS};
+      INSERT INTO members_with_google SELECT id, NULL, name, name, '', 'accepted', created_at FROM members;
+      DROP TABLE members;
+      ALTER TABLE members_with_google RENAME TO members;
+      COMMIT;
+    `);
+  }
   db.exec(`
-    PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS members (
-      id INTEGER PRIMARY KEY,
-      name TEXT NOT NULL,
-      name_key TEXT NOT NULL UNIQUE,
-      created_at INTEGER NOT NULL
-    );
+    CREATE TABLE IF NOT EXISTS members ${MEMBER_COLUMNS};
     CREATE TABLE IF NOT EXISTS projects (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       url TEXT NOT NULL UNIQUE,
@@ -85,6 +105,10 @@ export function openStore(path: string) {
       project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
       PRIMARY KEY (device_id, project_id)
     ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS request_alerts (
+      device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+      member_id INTEGER NOT NULL REFERENCES members(id)
+    );
   `);
 
   const read = (where: string, ...values: (string | number)[]) =>
@@ -101,21 +125,70 @@ export function openStore(path: string) {
     db.prepare("INSERT INTO settings VALUES (?, ?)").run(key, value);
     return value;
   }
-  const forgetIdleDevices = () => db.exec("DELETE FROM devices WHERE id NOT IN (SELECT device_id FROM follows)");
+  const forgetIdleDevices = () =>
+    db.exec("DELETE FROM devices WHERE id NOT IN (SELECT device_id FROM follows UNION SELECT device_id FROM request_alerts)");
+
+  const readMembers = (where: string, ...values: (string | number)[]) =>
+    db.prepare(`${MEMBERS} ${where}`).all(...values) as unknown as Member[];
+
+  const fold = (name: string) => name.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+  function freeName({ name, familyName }: Identity): string {
+    const taken = new Set(readMembers("").map((member) => fold(member.name)));
+    const free = (candidate: string) => !taken.has(fold(candidate));
+    if (free(name)) return name;
+    const withInitial = `${name} ${familyName.charAt(0)}.`;
+    if (familyName && free(withInitial)) return withInitial;
+    for (let number = 2; ; number++) if (free(`${name} ${number}`)) return `${name} ${number}`;
+  }
+
+  function addDevice({ endpoint, p256dh, auth }: Device, now: number): boolean {
+    const known = db.prepare("SELECT 1 FROM devices WHERE endpoint = ?").get(endpoint);
+    const { count } = db.prepare("SELECT COUNT(*) AS count FROM devices").get() as { count: number };
+    if (!known && count >= MAX_DEVICES) return false;
+    db.prepare(
+      `INSERT INTO devices (endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth`,
+    ).run(endpoint, p256dh, auth, now);
+    return true;
+  }
 
   return {
     setting,
     /** Signs the session cookies. */
     secret: () => setting("secret", () => randomBytes(32).toString("hex")),
 
-    /** Same name (whatever the case or accents typed) means same person. */
-    joinAs(name: string, now: number): Member {
-      const key = name.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-      db.prepare("INSERT OR IGNORE INTO members (name, name_key, created_at) VALUES (?, ?, ?)").run(name, key, now);
-      return db.prepare("SELECT id, name FROM members WHERE name_key = ?").get(key) as unknown as Member;
+    signIn(person: Identity, admin: boolean, now: number): Member {
+      const fullName = [person.name, person.familyName].filter(Boolean).join(" ");
+      const withoutGoogle = readMembers("WHERE google_id IS NULL");
+      const known = readMembers("WHERE google_id = ?", person.googleId)[0] ?? (admin && withoutGoogle.length === 1 ? withoutGoogle[0] : undefined);
+      if (known) {
+        db.prepare("UPDATE members SET google_id = ?, email = ?, full_name = ?, status = ? WHERE id = ?").run(
+          person.googleId,
+          person.email,
+          fullName,
+          admin ? "accepted" : known.status,
+          known.id,
+        );
+      } else {
+        db.prepare("INSERT INTO members (google_id, name, full_name, email, status, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
+          person.googleId,
+          freeName(person),
+          fullName,
+          person.email,
+          admin ? "accepted" : "waiting",
+          now,
+        );
+      }
+      return readMembers("WHERE google_id = ?", person.googleId)[0]!;
     },
-    member(id: number): Member | undefined {
-      return db.prepare("SELECT id, name FROM members WHERE id = ?").get(id) as unknown as Member | undefined;
+    member: (id: number) => readMembers("WHERE id = ?", id)[0],
+    memberByGoogleId: (googleId: string) => readMembers("WHERE google_id = ?", googleId)[0],
+    memberByEmail: (email: string) => readMembers("WHERE email = ?", email)[0],
+    members: () => readMembers("ORDER BY created_at DESC, id DESC"),
+    countWaiting: () => (db.prepare("SELECT COUNT(*) AS count FROM members WHERE status = 'waiting'").get() as { count: number }).count,
+    decide(id: number, status: Status) {
+      db.prepare("UPDATE members SET status = ? WHERE id = ?").run(status, id);
     },
 
     projects: () => read("ORDER BY p.created_at DESC, p.id DESC"),
@@ -162,17 +235,29 @@ export function openStore(path: string) {
     },
 
     /** False when there is no room for one more browser. */
-    follow({ endpoint, p256dh, auth }: Device, projectId: number, now: number): boolean {
-      const known = db.prepare("SELECT 1 FROM devices WHERE endpoint = ?").get(endpoint);
-      const { count } = db.prepare("SELECT COUNT(*) AS count FROM devices").get() as { count: number };
-      if (!known && count >= MAX_DEVICES) return false;
-      db.prepare(
-        `INSERT INTO devices (endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth`,
-      ).run(endpoint, p256dh, auth, now);
-      db.prepare("INSERT OR IGNORE INTO follows SELECT id, ? FROM devices WHERE endpoint = ?").run(projectId, endpoint);
+    follow(device: Device, projectId: number, now: number): boolean {
+      if (!addDevice(device, now)) return false;
+      db.prepare("INSERT OR IGNORE INTO follows SELECT id, ? FROM devices WHERE endpoint = ?").run(projectId, device.endpoint);
       return true;
     },
+    alertRequests(device: Device, memberId: number, now: number): boolean {
+      if (!addDevice(device, now)) return false;
+      db.prepare("INSERT OR REPLACE INTO request_alerts SELECT id, ? FROM devices WHERE endpoint = ?").run(memberId, device.endpoint);
+      return true;
+    },
+    stopRequestAlerts(endpoint: string) {
+      db.prepare("DELETE FROM request_alerts WHERE device_id = (SELECT id FROM devices WHERE endpoint = ?)").run(endpoint);
+      forgetIdleDevices();
+    },
+    alertedToRequests: (endpoint: string) =>
+      !!db.prepare("SELECT 1 FROM request_alerts a JOIN devices d ON d.id = a.device_id WHERE d.endpoint = ?").get(endpoint),
+    requestDevices: (adminEmail: string) =>
+      db
+        .prepare(
+          `SELECT d.endpoint, d.p256dh, d.auth FROM request_alerts a JOIN devices d ON d.id = a.device_id
+           JOIN members m ON m.id = a.member_id WHERE m.email = ?`,
+        )
+        .all(adminEmail) as unknown as Device[],
     unfollow(endpoint: string, projectId: number) {
       db.prepare("DELETE FROM follows WHERE project_id = ? AND device_id = (SELECT id FROM devices WHERE endpoint = ?)").run(projectId, endpoint);
       forgetIdleDevices();

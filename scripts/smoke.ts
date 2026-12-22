@@ -8,7 +8,11 @@ const checks: [path: string, expected: string, passes: (reply: Response, body: s
   ["/panel.js", "a script", (reply) => reply.ok && /javascript/.test(reply.headers.get("content-type") ?? "")],
   ["/fonts/archivo.woff2", "the font", (reply) => reply.ok],
   ["/projet/0/etat", "JSON", (reply, body) => reply.ok && JSON.parse(body).pending === false],
-  ["/ajouter", "a redirection to the sign-in page", (reply) => reply.headers.get("location") === "/rejoindre?suite=/ajouter"],
+  ["/ajouter", "a redirection to the sign-in page", (reply) => reply.headers.get("location") === "/connexion?suite=/ajouter"],
+  ["/connexion/google", "a redirection to Google that comes back here", (reply) => {
+    const address = reply.headers.get("location") ?? "";
+    return address.startsWith("https://accounts.google.com/") && new URL(address).searchParams.get("redirect_uri") === new URL("/connexion/retour", base).href;
+  }],
 ];
 
 const deadline = Date.now() + PATIENCE;

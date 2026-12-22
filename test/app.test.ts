@@ -6,9 +6,20 @@ import { after, test } from "node:test";
 import { createApp } from "../src/app.ts";
 import type { Visit } from "../src/browser.ts";
 import { type Device, openStore } from "../src/db.ts";
+import type { SignIn } from "../src/google.ts";
 import type { Delivery, Message } from "../src/push.ts";
 
 const MINUTE = 60_000;
+const ADMIN = "patron@exemple.fr";
+
+const pretendGoogle: SignIn = {
+  address: ({ state }) => `https://google.test/?state=${state}`,
+  identify: async ({ code }) => {
+    if (code === "faux") return null;
+    const [name = "", familyName = "", email = `${encodeURIComponent(name).toLowerCase()}@exemple.fr`] = code.split("|");
+    return { googleId: `google-${email}`, email, name, familyName };
+  },
+};
 
 function setup() {
   const shotsDir = mkdtempSync(join(tmpdir(), "noodle-"));
@@ -25,6 +36,7 @@ function setup() {
   const options = {
     store,
     visit: async () => web.reply,
+    signIn: pretendGoogle,
     push: async ({ endpoint }: Device, message: Message) => {
       const answer = phone.answers.shift() ?? "sent";
       if (answer === "sent") phone.sent.push({ ...message, to: endpoint.split("/").at(-1) ?? "" });
@@ -33,7 +45,7 @@ function setup() {
     pushKey: "cle-publique",
     retryAfter: [5],
     now: () => clock.now,
-    config: { siteName: "Noodle", className: "", classCode: "sesame", adminCode: "patron", trustProxy: true, shotsDir },
+    config: { siteName: "Noodle", className: "", adminEmail: ADMIN, shotsDir },
   };
   const { app, stop } = createApp(options);
 
@@ -53,23 +65,45 @@ function setup() {
       }
       return { status: reply.status, location: reply.headers.get("location"), body: await reply.text() };
     };
-    return { send, jar, join: (nom: string, code = "sesame") => send("/rejoindre", { nom, code }) };
+    const signIn = async (code: string, next = "/") => {
+      const google = new URL((await send(`/connexion/google?suite=${next}`)).location ?? "");
+      return send(`/connexion/retour?${new URLSearchParams({ code, state: google.searchParams.get("state") ?? "" })}`);
+    };
+    const join = async (code: string) => {
+      await signIn(code);
+      const member = store.member(Number(jar.get("session")?.split(".")[0]));
+      assert.ok(member);
+      store.decide(member.id, "accepted");
+    };
+    return { send, jar, signIn, join };
   };
   return { store, clock, web, phone, visitor, shotsDir, stop, restart: () => createApp(options).resume() };
 }
 
 const settle = () => new Promise((done) => setTimeout(done, 30));
 
-test("adding needs the class code; browsing does not", async () => {
+test("adding needs an accepted account; browsing does not", async () => {
   const { visitor, store } = setup();
   const someone = visitor();
   assert.equal((await someone.send("/")).status, 200);
-  assert.equal((await someone.send("/ajouter")).location, "/rejoindre?suite=/ajouter");
-  await someone.send("/ajouter", { url: "a.fr", title: "A" });
-  assert.equal((await someone.send("/lire", { url: "a.fr" })).status, 403);
-  assert.equal((await someone.join("Zoé", "faux")).status, 403);
-  assert.equal((await someone.send("/ajouter")).location, "/rejoindre?suite=/ajouter");
-  assert.equal(store.projects().length, 0);
+  const cannotAdd = async () => {
+    assert.equal((await someone.send("/ajouter")).location, "/connexion?suite=/ajouter");
+    assert.equal((await someone.send("/ajouter", { url: "a.fr", title: "A" })).location, "/connexion?suite=/ajouter");
+    assert.equal((await someone.send("/lire", { url: "a.fr" })).status, 403);
+    assert.equal(store.projects().length, 0);
+  };
+  await cannotAdd();
+  assert.equal((await someone.signIn("faux")).status, 400);
+  await cannotAdd();
+  assert.equal((await someone.signIn("Zoé", "/ajouter")).location, "/connexion");
+  assert.match((await someone.send("/connexion")).body, /Ta demande est envoyée/);
+  await cannotAdd();
+  store.decide(1, "refused");
+  assert.match((await someone.send("/connexion")).body, /n&#39;a pas été acceptée|n'a pas été acceptée/);
+  await cannotAdd();
+  store.decide(1, "accepted");
+  assert.equal((await someone.send("/connexion?suite=/ajouter")).location, "/ajouter");
+  assert.equal((await someone.send("/ajouter", { url: "a.fr", title: "A" })).location, "/?fait=ajoute#projet-1");
 });
 
 test("a project added by one person is shown to everybody, with its preview", async () => {
@@ -135,7 +169,7 @@ test("only the author or the admin can change or remove a project", async () => 
   const [zoe, tom, admin] = [visitor(), visitor(), visitor()];
   await zoe.join("Zoé");
   await tom.join("Tom");
-  await admin.join("Prof", "patron");
+  await admin.signIn(`Prof||${ADMIN}`);
   await zoe.send("/ajouter", { url: "a.fr", title: "A" });
   await settle();
 
@@ -153,14 +187,107 @@ test("only the author or the admin can change or remove a project", async () => 
   assert.equal(existsSync(join(shotsDir, "1.jpg")), false);
 });
 
-test("typing the same name again finds the same person", async () => {
+test("the same Google account is the same person everywhere; the same first name is not", async () => {
   const { visitor, store } = setup();
-  const [laptop, phone] = [visitor(), visitor()];
-  await laptop.join("Zoé");
+  const [laptop, phone, namesake] = [visitor(), visitor(), visitor()];
+  await laptop.join("Zoé|Martin|zoe@exemple.fr");
   await laptop.send("/ajouter", { url: "a.fr", title: "A" });
-  await phone.join("  zoe ");
+  assert.equal((await phone.signIn("Zoé|Martin|zoe@exemple.fr", "/ajouter")).location, "/ajouter");
   assert.equal((await phone.send("/projet/1/modifier")).status, 200);
-  assert.equal(store.project(1)?.author, "Zoé");
+
+  await namesake.join("zoe|Durand|autre@exemple.fr");
+  assert.equal((await namesake.send("/projet/1/modifier")).status, 404);
+  assert.equal((await namesake.send("/projet/1/retirer", {})).status, 404);
+  assert.equal((await namesake.send("/projet/1/version", { name: "9", changes: "Faux" })).status, 404);
+  await visitor().join("Zoé|Dupont|encore@exemple.fr");
+  assert.deepEqual(store.members().map(({ name }) => name).reverse(), ["Zoé", "zoe D.", "Zoé 2"]);
+});
+
+test("the admin accepts, refuses and removes people; nobody else can", async () => {
+  const { visitor, store } = setup();
+  const [admin, tom, lea] = [visitor(), visitor(), visitor()];
+  assert.equal((await admin.signIn(`Prof||${ADMIN}`, "/ajouter")).location, "/ajouter", "the admin waits for nobody");
+  await tom.signIn("Tom|Petit|tom@exemple.fr");
+  await lea.signIn("Léa");
+  const [prof, tomId, leaId] = [1, 2, 3];
+
+  for (const outsider of [tom, visitor()]) {
+    assert.equal((await outsider.send("/personnes")).status, 404);
+    assert.equal((await outsider.send(`/personnes/${tomId}/accepter`, {})).status, 404);
+  }
+  assert.doesNotMatch((await visitor().send("/")).body, /tom@exemple\.fr|Petit/);
+
+  const page = (await admin.send("/personnes")).body;
+  assert.match(page, /<strong>Tom Petit<\/strong>/);
+  assert.match(page, /tom@exemple\.fr/);
+  assert.match(page, /<mark aria-label="2 demandes">2<\/mark>/);
+
+  await admin.send(`/personnes/${tomId}/accepter`, {});
+  await admin.send(`/personnes/${leaId}/refuser`, {});
+  assert.equal((await tom.send("/ajouter", { url: "tom.fr", title: "De Tom" })).location, "/?fait=ajoute#projet-1");
+  assert.equal((await lea.send("/ajouter")).status, 302);
+  assert.equal((await lea.signIn("Léa")).location, "/connexion", "signing in again is not a new request");
+  assert.equal(store.countWaiting(), 0);
+  assert.equal((await tom.send("/personnes")).status, 404, "being accepted does not make an admin");
+
+  await admin.send(`/personnes/${tomId}/refuser`, {});
+  assert.equal((await tom.send("/projet/1/modifier")).status, 404, "removing someone takes effect at once");
+  assert.match((await visitor().send("/")).body, /De Tom/);
+
+  assert.equal((await admin.send(`/personnes/${prof}/refuser`, {})).status, 404, "the admin cannot lock themselves out");
+  assert.equal((await admin.send("/personnes")).status, 200);
+});
+
+test("the admin is told about each request once, on the browsers they chose", async () => {
+  const { visitor, phone, store } = setup();
+  const [admin, tom] = [visitor(), visitor()];
+  await admin.signIn(`Prof||${ADMIN}`);
+  await tom.join("Tom");
+  assert.equal((await tom.send("/personnes/alertes", { ...browser("tom"), suivre: "oui" })).status, 404);
+  assert.deepEqual(JSON.parse((await admin.send("/personnes/alertes", { ...browser("prof"), suivre: "oui" })).body), { projets: [], demandes: true });
+
+  const lea = visitor();
+  await lea.signIn("Léa|Blanc|lea@exemple.fr");
+  await lea.signIn("Léa|Blanc|lea@exemple.fr");
+  await admin.signIn(`Prof||${ADMIN}`);
+  await settle();
+  assert.deepEqual(phone.sent, [{ to: "prof", title: "Léa Blanc veut rejoindre Noodle", body: "lea@exemple.fr", url: "/personnes", tag: "demande-3" }]);
+
+  assert.deepEqual(JSON.parse((await admin.send("/personnes/alertes", { ...browser("prof"), suivre: "non" })).body), { projets: [], demandes: false });
+  await visitor().signIn("Max");
+  await settle();
+  assert.equal(phone.sent.length, 1);
+  assert.equal(store.requestDevices(ADMIN).length, 0);
+});
+
+test("a sign-in only counts in the browser that started it", async () => {
+  const { visitor, store } = setup();
+  const [tom, pirate] = [visitor(), visitor()];
+  const started = new URL((await pirate.send("/connexion/google")).location ?? "").searchParams.get("state");
+  const back = `/connexion/retour?${new URLSearchParams({ code: "Pirate", state: started ?? "" })}`;
+  assert.equal((await tom.send(back)).status, 400, "a link prepared by someone else signs nobody in");
+  await tom.send("/connexion/google");
+  assert.equal((await tom.send(back)).status, 400);
+  assert.equal((await tom.send("/connexion/retour?code=Tom")).status, 400);
+  assert.equal(store.members().length, 0);
+
+  await tom.send("/connexion/google");
+  const cancelled = new URL((await tom.send("/connexion/google")).location ?? "").searchParams.get("state");
+  assert.match((await tom.send(`/connexion/retour?error=access_denied&state=${cancelled}`)).body, /a été annulée/);
+
+  assert.equal((await pirate.send(back)).location, "/connexion");
+  assert.equal((await pirate.send(back)).location, "/connexion", "going back to a used address is harmless");
+  assert.equal((await visitor().send("/connexion/google?suite=https://pirate.fr")).status, 302);
+  assert.equal((await tom.signIn("Tom", "https://pirate.fr")).location, "/connexion");
+  store.decide(2, "accepted");
+  assert.equal((await tom.signIn("Tom", "https://pirate.fr")).location, "/");
+});
+
+test("requests cannot fill the disk", async () => {
+  const { visitor, store } = setup();
+  for (let i = 0; i < 200; i++) store.signIn({ googleId: `g${i}`, email: `${i}@exemple.fr`, name: `N${i}`, familyName: "" }, false, 0);
+  assert.equal((await visitor().signIn("Tom")).status, 503);
+  assert.equal((await visitor().signIn(`Prof||${ADMIN}`)).location, "/");
 });
 
 test("what is new is counted from the previous visit", async () => {
@@ -187,33 +314,31 @@ test("what is new is counted from the previous visit", async () => {
   assert.doesNotMatch((await zoe.send("/")).body, /class="sticker"/, "your own additions are not news to you");
 });
 
-test("forged sessions, foreign forms and code guessing are refused", async () => {
+test("forged sessions and foreign forms are refused", async () => {
   const { visitor, store } = setup();
   const forged = visitor();
-  forged.jar.set("session", "1.admin");
-  assert.equal((await forged.send("/ajouter")).status, 302);
-
   const zoe = visitor();
   await zoe.join("Zoé");
+  for (const session of ["1", "1.admin", "1.membre"]) {
+    forged.jar.set("session", session);
+    assert.equal((await forged.send("/ajouter")).status, 302);
+  }
   assert.equal((await zoe.send("/ajouter", { url: "a.fr", title: "A" }, { origin: "https://ailleurs.fr" })).status, 403);
   assert.equal((await zoe.send("/ajouter", { url: "a.fr", title: "A" }, { "sec-fetch-site": "cross-site" })).status, 403);
   assert.equal(store.projects().length, 0);
-
-  const from = (address: string, code: string) =>
-    visitor().send("/rejoindre", { nom: "X", code }, { "x-forwarded-for": `9.9.9.9, ${address}` });
-  for (let i = 0; i < 10; i++) assert.equal((await from("1.2.3.4", "non")).status, 403);
-  assert.equal((await from("1.2.3.4", "sesame")).status, 429);
-  assert.equal((await from("1.2.3.5", "sesame")).status, 303);
 });
 
 test("text typed by classmates is shown as text", async () => {
   const { visitor } = setup();
   const zoe = visitor();
   const nasty = `"><script>alert(1)</script>`;
-  await zoe.join(nasty.slice(0, 40));
+  const waiting = visitor();
+  await waiting.signIn(`${nasty}|${nasty}|<script>@exemple.fr`);
+  assert.doesNotMatch((await waiting.send("/connexion")).body, /<script>/);
+  await zoe.signIn(`${nasty}|${nasty}|${ADMIN}`);
   await zoe.send("/ajouter", { url: "a.fr/?x=%22%3E<script>", title: nasty, description: nasty, madeWith: nasty, partners: nasty });
   await zoe.send("/projet/1/version", { name: nasty, changes: nasty });
-  for (const path of ["/", "/projet/1/modifier", "/projet/1/version"]) assert.doesNotMatch((await zoe.send(path)).body, /<script>/, path);
+  for (const path of ["/", "/personnes", "/projet/1/modifier", "/projet/1/version"]) assert.doesNotMatch((await zoe.send(path)).body, /<script>/, path);
 });
 
 // --- Versions and notifications -----------------------------------------------------------------------
@@ -240,8 +365,8 @@ async function withProject() {
 test("whoever follows a project is notified of a new version, and nobody else", async () => {
   const { zoe, follow, announce, phone, visitor, store } = await withProject();
   await zoe.send("/ajouter", { url: "b.fr", title: "Autre" });
-  assert.deepEqual(await follow("tom"), { projets: [1] });
-  assert.deepEqual(await follow("tom"), { projets: [1] }, "following twice changes nothing");
+  assert.deepEqual(await follow("tom"), { projets: [1], demandes: false });
+  assert.deepEqual(await follow("tom"), { projets: [1], demandes: false }, "following twice changes nothing");
   await follow("ines");
   await follow("lea", "oui", "2");
   assert.match((await zoe.send("/projet/1/version")).body, /2 personnes qui suivent ce projet recevront/);
@@ -253,11 +378,11 @@ test("whoever follows a project is notified of a new version, and nobody else", 
   assert.deepEqual(message, { title: "Mon jeu : Version 2.0", body: "Un mode sombre\nDes scores", url: "/?version=1#projet-1", tag: "version-1" });
   assert.match((await visitor().send("/")).body, /<strong>Version 2\.0<\/strong>/);
 
-  assert.deepEqual(await follow("tom", "non"), { projets: [] });
+  assert.deepEqual(await follow("tom", "non"), { projets: [], demandes: false });
   await announce("3");
   await settle();
   assert.deepEqual(phone.sent.slice(2).map(({ to }) => to), ["ines"]);
-  assert.deepEqual(JSON.parse((await visitor().send("/abonnements/liste", { endpoint: browser("lea").endpoint })).body), { projets: [2] });
+  assert.deepEqual(JSON.parse((await visitor().send("/abonnements/liste", { endpoint: browser("lea").endpoint })).body), { projets: [2], demandes: false });
 
   await zoe.send("/projet/1/retirer", {});
   assert.deepEqual([store.versions().length, store.followedBy(browser("ines").endpoint).length], [0, 0]);

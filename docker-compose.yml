@@ -7,9 +7,6 @@ services:
     ports:
       # Only from tower itself: Newt, the Pangolin tunnel, runs there too.
       - "127.0.0.1:4610:3000"
-    environment:
-      # The reverse proxy adds the visitor's address; wrong class codes are limited per address.
-      TRUST_PROXY: "1"
     env_file: .env
     volumes:
       - /mnt/user/appdata/noodle:/data

@@ -4,9 +4,9 @@ One page where a class puts its projects: websites, Claude artifacts, code repos
 hosted wherever they are; Noodle keeps the link, a short description and a picture of the site.
 
 - **Browsing is open** to anyone who has the address. The page asks search engines not to index it.
-- **Adding needs the class code.** People sign in with their first name and that code. The name is what
-  links them to their projects, so typing the same name on another device finds them again. It also means
-  anyone with the code can act under someone else's name: it is meant for a class, not for strangers.
+- **Adding needs an accepted account.** People sign in with Google. The first time, they wait until the admin
+  accepts them on the "Personnes" page, and the admin can remove their access there at any time. The site shows
+  first names only; full names and addresses are for the admin.
 - **What is new** is marked for each visitor, compared with their previous visit.
 - **Big versions are announced** by the author of a project. Anyone can follow a project, without signing
   in: their browser then gets a notification for each version, even when the site is closed.
@@ -20,7 +20,8 @@ npm install
 npm run dev
 ```
 
-Then open http://localhost:3000. Without a `.env` file the class code is `classe`.
+Then open http://localhost:3000. Without Google keys, "Continuer avec Google" signs you in as the admin at once,
+and only your own computer can open the site.
 
 `npm run verify` runs the linter, the type check and the tests. GitHub runs it too, on every push.
 
@@ -30,13 +31,16 @@ Copy `.env.example` to `.env`.
 
 | Variable | |
 | --- | --- |
-| `CLASS_CODE` | Code classmates type to add a project. Required in production. |
-| `ADMIN_CODE` | Joining with this one instead gives the right to edit and remove every project. |
+| `PUBLIC_URL` | Address of the site. People come back to it from Google, and it is sent along with notifications. |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Keys made in the Google console, see below. |
+| `ADMIN_EMAIL` | Google address of the person who accepts people, and can edit and remove every project. |
 | `SITE_NAME`, `CLASS_NAME` | Shown in the header. |
-| `PUBLIC_URL` | Address of the site, sent along with notifications. iPhones get none without it. |
-| `TRUST_PROXY` | `1` behind a reverse proxy (already set in `docker-compose.yml`). |
 
-Changing either code signs everybody out.
+The first four are required in production: the site does not start without them.
+
+The Google keys come from https://console.cloud.google.com/auth/clients: a client of type "Web application", whose
+authorized redirect address is `PUBLIC_URL` followed by `/connexion/retour`. The audience must be "External" and
+the app published, or only listed testers can sign in.
 
 ## Online
 
@@ -45,7 +49,7 @@ https://noodle.orkhyd.com runs on tower, in the `noodle` container, behind Pango
 
 - **Update:** `sh deploy.sh` runs the checks, sends the code, rebuilds, then checks the live site. The old
   version stays if the build fails.
-- **Code and settings:** `/mnt/user/appdata/bun-projects/noodle`. The codes are in its `.env`; after a change,
+- **Code and settings:** `/mnt/user/appdata/bun-projects/noodle`. The keys are in its `.env`; after a change,
   run `docker compose up -d` there.
 - **Data:** `/mnt/user/appdata/noodle`, the database and the pictures. That is everything to back up.
 
