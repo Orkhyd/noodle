@@ -79,7 +79,6 @@ export function createApp(options: {
   const cookieKey = createHmac("sha256", store.secret()).update("google").digest("hex");
   const isAdmin = (member: Member) => config.adminEmail !== "" && member.googleId !== null && member.email === config.adminEmail;
   const adminMember = () => store.members().find(isAdmin);
-  const adminName = () => adminMember()?.name ?? "";
   const shotPath = (id: number) => join(config.shotsDir, `${id}.jpg`);
   const ownPath = (id: number) => join(config.shotsDir, `${id}-image.jpg`);
   const mediaPath = (id: number, index: number, type: MediaInfo["type"]) => join(config.shotsDir, `${id}-${index}.${type}`);
@@ -174,9 +173,9 @@ export function createApp(options: {
   async function switchAlerts(c: Context<Env>, memberId: number) {
     const body = await c.req.parseBody();
     const device = readDevice(body);
-    if (!device) return c.json({ error: "Les notifications de ce navigateur ne sont pas prises en charge." }, 400);
+    if (!device) return c.json({ error: "Ce navigateur ne gère pas les notifications. Essaie avec un autre navigateur." }, 400);
     if (body.suivre !== "oui") store.stopAlerts(device.endpoint);
-    else if (!store.alert(device, memberId, now())) return c.json({ error: "Trop de navigateurs sont déjà abonnés." }, 503);
+    else if (!store.alert(device, memberId, now())) return c.json({ error: "Trop de navigateurs sont déjà abonnés. Réessaie plus tard ou préviens l'admin." }, 503);
     return c.json({ projets: store.followedBy(device.endpoint), alertes: store.alerted(device.endpoint) });
   }
 
@@ -375,7 +374,7 @@ export function createApp(options: {
   const textOnly = bodyLimit({ maxSize: MAX_BODY });
   const withImage = bodyLimit({
     maxSize: MAX_IMAGE + MAX_BODY,
-    onError: (c) => page(c, "Image trop lourde", messagePage("Cette image est trop lourde.", "Elle doit faire 8\u00a0Mo au plus. Reviens en arrière pour en choisir une autre."), 413),
+    onError: (c) => page(c, "Image trop lourde", messagePage("Cette image est trop lourde.", "Elle ne doit pas dépasser 8\u00a0Mo. Reviens en arrière pour en choisir une plus légère."), 413),
   });
   app.use((c, next) => (c.get("session") && TAKES_IMAGE.test(c.req.path) ? withImage : textOnly)(c, next));
 
@@ -416,8 +415,8 @@ export function createApp(options: {
     const next = nextPage(c.req.query("suite"));
     if (c.get("session")) return c.redirect(next);
     const person = c.get("person");
-    if (person) return page(c, "Ta demande", decisionPage({ person, adminName: adminName(), pushKey }));
-    return page(c, "Se connecter", signInPage({ next, adminName: adminName() }));
+    if (person) return page(c, "Ta demande", decisionPage({ person, pushKey }));
+    return page(c, "Se connecter", signInPage({ next }));
   });
 
   app.get("/connexion/google", async (c) => {
@@ -434,15 +433,15 @@ export function createApp(options: {
     const [state = "", verifier = "", coded = ""] = attempt ? attempt.split(".") : [];
     const next = Buffer.from(coded, "base64url").toString();
     const refuse = (error: string, status: 400 | 503 = 400) =>
-      page(c, "Se connecter", signInPage({ next: nextPage(next), adminName: adminName(), error }), status);
+      page(c, "Se connecter", signInPage({ next: nextPage(next), error }), status);
 
     if (!sameText(c.req.query("state") ?? "", state)) return refuse("Cette connexion a expiré. Recommence.");
-    if (c.req.query("error")) return refuse("La connexion avec Google a été annulée.");
+    if (c.req.query("error")) return refuse("La connexion Google a été annulée. Clique ci-dessous si tu veux réessayer.");
     const identity = await signIn.identify({ code: c.req.query("code") ?? "", verifier }).catch((error) => {
       console.error("Google could not be asked who is signing in", error);
       return null;
     });
-    if (!identity) return refuse("Google n'a pas confirmé ton compte. Réessaie.");
+    if (!identity) return refuse("Impossible de vérifier ton compte Google. Réessaie dans un instant.");
 
     const admin = config.adminEmail !== "" && identity.email === config.adminEmail;
     const known = store.memberByGoogleId(identity.googleId);
@@ -527,7 +526,7 @@ export function createApp(options: {
     if (file.size > MAX_IMAGE) return { error: "Cette image dépasse 8\u00a0Mo. Choisis-en une plus légère." };
     const original = Buffer.from(await file.arrayBuffer());
     const type = imageType(original);
-    if (!type) return { error: "Choisis une image PNG, JPEG ou WebP." };
+    if (!type) return { error: "Ce format n'est pas accepté. Choisis une image PNG, JPEG ou WebP." };
     const image = await convert(original, type);
     return image ? { image } : { error: "Cette image n'a pas pu être lue. Essaie avec une autre." };
   }
@@ -560,7 +559,7 @@ export function createApp(options: {
     const { values, errors } = checkProject(body as Partial<Record<keyof ProjectInput, unknown>>, self);
     if (Object.keys(errors).length) {
       const chosen = body.image instanceof File && body.image.size > 0;
-      return { values, team, errors: chosen ? { ...errors, image: "Choisis ton image à nouveau." } : errors };
+      return { values, team, errors: chosen ? { ...errors, image: "L'image n'est pas gardée quand il y a une erreur. Choisis ton image à nouveau." } : errors };
     }
     const { image, error } = await readImage(body.image);
     return { values, team, errors: error ? { image: error } : {}, image };
@@ -731,10 +730,10 @@ export function createApp(options: {
     const body = await c.req.parseBody();
     const device = readDevice(body);
     const project = store.project(Number(body.projet));
-    if (!device) return c.json({ error: "Les notifications de ce navigateur ne sont pas prises en charge." }, 400);
-    if (!project) return c.json({ error: "Ce projet a été retiré." }, 404);
+    if (!device) return c.json({ error: "Ce navigateur ne gère pas les notifications. Essaie avec un autre navigateur." }, 400);
+    if (!project) return c.json({ error: "Ce projet a été retiré. Recharge la page pour voir la liste à jour." }, 404);
     if (body.suivre !== "oui") store.unfollow(device.endpoint, project.id);
-    else if (!store.follow(device, project.id, now())) return c.json({ error: "Trop de navigateurs sont déjà abonnés." }, 503);
+    else if (!store.follow(device, project.id, now())) return c.json({ error: "Trop de navigateurs sont déjà abonnés. Réessaie plus tard ou préviens l'admin." }, 503);
     return c.json({ projets: store.followedBy(device.endpoint), alertes: store.alerted(device.endpoint) });
   });
 

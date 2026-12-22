@@ -42,8 +42,8 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#121214">
   <meta name="theme-color" content="#f58021">
   <meta property="og:site_name" content="${site.name}">
-  <meta property="og:title" content="Les projets de la classe">
-  <meta property="og:description" content="Sites, jeux, applis : regarde ce que les autres ont fait. Pour ajouter ton projet, une adresse suffit.">
+  <meta property="og:title" content="Pose ton projet, teste ceux de la classe">
+  <meta property="og:description" content="Sites, jeux, applis ou extensions, tout se regarde et se suit sans compte. Pour ajouter le tien, colle son adresse ou laisse ton IA s'en charger.">
   <meta property="og:image" content="${site.url}/embed.png?v=1">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -161,7 +161,7 @@ export function gallery(options: {
   if (projects.length === 0) {
     return html`<section class="empty">
       <h1>Aucun projet pour l'instant.</h1>
-      <p>Colle l'adresse d'un site, d'un artefact Claude ou d'un dépôt : il s'affichera ici avec un aperçu, et toute la classe pourra l'ouvrir.</p>
+      <p>Colle le lien d'un site, d'un jeu, d'un artefact Claude ou d'un dépôt : il s'affichera ici avec un aperçu, et toute la classe pourra l'ouvrir.</p>
       <a class="button" href="/ajouter">Ajouter le premier projet</a>
     </section>`;
   }
@@ -190,7 +190,7 @@ export function gallery(options: {
     ${notice ? html`<p class="notice" role="status">${notice}</p>` : ""}
     ${invitations.map(
       (project) => html`<section class="invitation" aria-label="Invitation">
-        <p><strong>${project.author}</strong> t'invite sur «\u00a0${project.title}\u00a0». Si tu acceptes, ton prénom s'affiche dessus et tu peux le modifier.</p>
+        <p><strong>${project.author}</strong> t'invite sur «\u00a0${project.title}\u00a0». Si tu acceptes, ton prénom s'affiche dessus et tu pourras modifier le projet.</p>
         <div class="choices">
           <form method="post" action="/projet/${project.id}/rejoindre"><button class="button">Accepter</button></form>
           <form method="post" action="/projet/${project.id}/quitter"><button class="button quiet">Refuser</button></form>
@@ -234,14 +234,13 @@ export function gallery(options: {
     <aside id="panel" aria-label="Projet sélectionné" data-push-key="${pushKey}"></aside>`;
 }
 
-export function signInPage(options: { next: string; adminName: string; error?: string }): Markup {
-  const { next, adminName, error } = options;
+export function signInPage({ next, error }: { next: string; error?: string }): Markup {
   return html`<section class="narrow">
     <h1>Se connecter</h1>
-    <p>Regarder et suivre des projets, c'est libre. Connecte-toi pour ajouter les tiens.</p>
+    <p>Pas besoin de compte pour regarder ou suivre des projets. Connecte-toi seulement pour ajouter les tiens.</p>
     ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
     <a class="google" href="/connexion/google?suite=${encodeURIComponent(next)}"><img src="/google.svg" alt="" width="20" height="20">Continuer avec Google</a>
-    <p class="hint">La première fois, ${adminName || "l'admin du site"} doit accepter ta demande.</p>
+    <p class="hint">La première fois, l'admin doit accepter ta demande.</p>
     <p class="hint">Ton prénom s'affiche à côté de tes projets, avec le début de ton nom si quelqu'un d'autre a le même. Les personnes acceptées le voient aussi pour t'inviter sur un projet. Tu pourras le changer. Ton nom complet et ton adresse e-mail ne sont visibles que par l'admin.</p>
   </section>`;
 }
@@ -252,15 +251,14 @@ const alertsButton = (pushKey: string, path: string, label: string, done: string
 const googleAccount = (person: Member) => html`<p class="hint">Compte Google : ${person.email}</p>
     <form method="post" action="/quitter"><button class="button quiet">Se déconnecter</button></form>`;
 
-export function decisionPage({ person, adminName, pushKey }: { person: Member; adminName: string; pushKey: string }): Markup {
-  const admin = adminName || "l'admin du site";
+export function decisionPage({ person, pushKey }: { person: Member; pushKey: string }): Markup {
   return html`<section class="narrow">
     ${
       person.status === "refused"
         ? html`<h1>Ta demande n'a pas été acceptée</h1>
-            <p>Tu peux toujours regarder et suivre les projets. Si c'est une erreur, parles-en à ${admin}.</p>`
+            <p>Tu peux toujours regarder et suivre les projets. Si c'est une erreur, parles-en à l'admin.</p>`
         : html`<h1>Ta demande est envoyée</h1>
-            <p>Il reste à ${admin} de l'accepter. Reviens ensuite ici pour ajouter ton projet, sans te reconnecter.</p>
+            <p>Dès que l'admin l'aura acceptée, tu pourras ajouter ton projet ici, sans te reconnecter.</p>
             ${alertsButton(pushKey, "/connexion/alertes", "Me prévenir quand c'est accepté", "Tu recevras une notification ici dès que ta demande sera acceptée.")}`
     }
     <a class="button" href="/">Voir les projets</a>
@@ -274,12 +272,12 @@ export function consentPage(options: { siteName: string; address: string; client
   const { siteName, address, client, redirect, name } = options;
   return html`<section class="narrow">
     <h1>Connecter ton IA</h1>
-    <p>«\u00a0${client}\u00a0» demande à agir sur ${siteName} à ta place, ${name}.</p>
+    <p>${name}, «\u00a0${client}\u00a0» demande à gérer tes projets sur ${siteName} à ta place.</p>
     <p>L'accès sera donné à <strong>${placeOf(redirect)}</strong>.</p>
     <ul class="rights">
       <li>Voir tes projets, en ajouter, les modifier et les retirer.</li>
       <li>Annoncer des versions aux personnes qui te suivent.</li>
-      <li>Rien sur les projets des autres, sauf ceux que tu partages avec eux.</li>
+      <li>Aucun accès aux projets des autres, sauf ceux que tu partages avec eux.</li>
     </ul>
     <form method="post" action="${address}" class="choices">
       <button class="button" name="reponse" value="oui">Autoriser</button>
@@ -341,7 +339,7 @@ export function accountPage(options: { person: Member; value: string; error?: st
     <form method="post" action="/moi" class="fields" novalidate>
       ${field("name", "Prénom affiché", value, error, {
         attributes: 'maxlength="40" required autocomplete="given-name"',
-        hint: `La classe te voit comme «\u00a0${person.name}\u00a0». Si quelqu'un d'autre a le même prénom, le début de ton nom s'ajoute tout seul.`,
+        hint: `C'est «\u00a0${person.name}\u00a0» qui s'affiche pour la classe. Si quelqu'un a le même prénom, le début de ton nom s'ajoute tout seul.`,
       })}
       <button class="button">Enregistrer</button>
     </form>
@@ -432,13 +430,13 @@ export function projectForm(options: {
       <form method="post" enctype="multipart/form-data" class="fields" id="project-form" novalidate>
         ${input("url", "Adresse du projet", {
           attributes: `inputmode="url" autocomplete="off" spellcheck="false" maxlength="2000" required placeholder="https://mon-projet.vercel.app" ${project ? "" : "autofocus"}`,
-          hint: "Un site, un artefact Claude partagé, un dépôt, la page d'une appli ou d'une extension. Le projet reste hébergé où il est.",
+          hint: "Un site, un jeu, un artefact Claude partagé, un dépôt, la page d'une appli ou d'une extension. Ton projet reste hébergé là où il est.",
         })}
         ${input("codeUrl", "Dépôt du code", {
           optional: true,
           status: true,
           attributes: 'inputmode="url" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="https://github.com/toi/mon-projet"',
-          hint: "Un dépôt public, pour que les autres puissent récupérer l'app et la lancer eux-mêmes. Utile si l'adresse mène à une démo.",
+          hint: "Un dépôt public, pour que les autres puissent voir le code ou le lancer chez eux. Utile si le lien mène à une démo.",
         })}
         ${input("title", "Titre", { attributes: 'maxlength="80" required autocomplete="off"' })}
         ${input("description", "En une phrase", {
@@ -449,13 +447,13 @@ export function projectForm(options: {
         ${field("tags", "Tags", values.tags.join(", "), errors.tags, {
           optional: true,
           attributes: 'autocomplete="off" autocapitalize="none" placeholder="jeu, quiz"',
-          hint: "Ce que c'est, pour que les autres le trouvent. Cinq au plus, séparés par des virgules.",
+          hint: "Pour aider les autres à trouver ton projet. 5 max, séparés par des virgules.",
         })}
         <div class="suggestions" role="group" aria-label="Tags proposés" hidden>${proposed.map((tag) => html`<button type="button" data-suggest="${tag}" aria-pressed="false">${tag}</button>`)}</div>
         ${field("image", "Image", "", errors.image, {
           optional: true,
           attributes: `type="file" accept="image/png,image/jpeg,image/webp" ${project?.ownImageAt ? "data-own" : ""}`,
-          hint: `${project?.ownImageAt ? "Choisis-en une autre pour remplacer la tienne." : "Elle remplace l'aperçu automatique. Pratique pour une extension ou une appli mobile : mets-en une capture."} PNG, JPEG ou WebP, 8\u00a0Mo au plus.`,
+          hint: `${project?.ownImageAt ? "Choisis un nouveau fichier pour remplacer ton image." : "Remplace l'aperçu automatique. Pratique pour mettre une capture d'extension ou d'appli mobile."} PNG, JPEG ou WebP, 8\u00a0Mo max.`,
         })}
         ${input("madeWith", "Fait avec", { optional: true, attributes: 'maxlength="40" list="outils" autocomplete="off"' })}
         <datalist id="outils">${TOOLS.map((tool) => html`<option value="${tool}"></option>`)}</datalist>
@@ -480,7 +478,7 @@ export function projectForm(options: {
                 team
                   ? html`<details>
                 <summary>Retirer le projet</summary>
-                <p>Le projet disparaît de cette page pour tout le monde. Le site lui-même n'est pas touché.</p>
+                <p>Le projet disparaît d'ici pour tout le monde, définitivement. Le site lui-même n'est pas touché.</p>
                 <form method="post" action="/projet/${project.id}/retirer"><button class="button warn">Retirer ${project.title}</button></form>
               </details>`
                   : ""

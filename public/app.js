@@ -187,10 +187,10 @@ if (form) {
       suggest(description, result.description);
       render();
       if (hasOwn()) {
-        status.textContent = "Ta carte montre ton image.";
+        status.textContent = "Ton image remplace l'aperçu automatique.";
       } else if (result.image) {
         showImage(shot, result.image);
-        status.textContent = "Voilà ta carte. Tu peux changer le titre et la phrase.";
+        status.textContent = "Voilà l'aperçu de ta carte. Tu peux changer le titre et la phrase.";
       } else {
         status.textContent = "Ce site ne se laisse pas photographier. Ajoute une image, sinon ta carte affichera son titre.";
       }
@@ -210,7 +210,7 @@ if (form) {
       reader.addEventListener("load", () => {
         if (image.files[0] !== file) return;
         showImage(shot, reader.result);
-        status.textContent = "Ta carte montre ton image.";
+        status.textContent = "Ton image remplace l'aperçu automatique.";
       });
       reader.readAsDataURL(file);
       return;

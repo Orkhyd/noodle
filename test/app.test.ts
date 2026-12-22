@@ -290,6 +290,20 @@ test("a typing mistake in the form keeps the chosen team", async () => {
   assert.equal(store.projects().length, 0);
 });
 
+test("the pages to sign in and to wait do not name the admin", async () => {
+  const { visitor, store } = setup();
+  const [admin, tom] = [visitor(), visitor()];
+  await admin.signIn(`Marius|Roy|${ADMIN}`);
+  await tom.signIn("Tom");
+  const pages = [(await visitor().send("/connexion")).body, (await tom.send("/connexion")).body];
+  store.decide(2, "refused");
+  pages.push((await tom.send("/connexion")).body);
+  for (const [index, words] of ["doit accepter ta demande", "Ta demande est envoyée", "pas été acceptée"].entries()) {
+    assert.ok(pages[index]?.includes(words), words);
+    assert.doesNotMatch(pages[index] ?? "", /Marius/);
+  }
+});
+
 test("people and the admin can change the name that is shown", async () => {
   const { visitor, store } = setup();
   const [admin, tom, zoe] = [visitor(), visitor(), visitor()];

@@ -78,12 +78,12 @@ async function subscribe() {
 }
 
 async function follow(id, name, say) {
-  if (!isSecureContext) return say("Les notifications ne marchent que sur une adresse en https.");
+  if (!isSecureContext) return say("Les notifications ne marchent qu'en https. Ouvre le site avec une adresse en https://.");
   if (!supported) {
     return say(
       apple
-        ? "Sur iPhone et iPad, ajoute d'abord le site à l'écran d'accueil (Partager, puis Sur l'écran d'accueil) et ouvre-le de là."
-        : "Ce navigateur ne gère pas les notifications.",
+        ? "Sur iPhone et iPad, ajoute d'abord le site à l'écran d'accueil (Partager, puis Sur l'écran d'accueil) et rouvre-le depuis son icône."
+        : "Ce navigateur ne gère pas les notifications. Essaie avec un autre navigateur.",
     );
   }
   if (Notification.permission === "default") say("Ton navigateur te demande l'autorisation : accepte-la pour recevoir les notifications.");

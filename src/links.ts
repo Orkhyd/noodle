@@ -13,7 +13,7 @@ const LOCAL_LINK =
 export function parseLink(input: string): ParsedLink {
   const text = input.trim();
   if (!text) return { ok: false, error: "Colle l'adresse de ton projet." };
-  if (text.length > 2000) return { ok: false, error: "Cette adresse est trop longue." };
+  if (text.length > 2000) return { ok: false, error: "Cette adresse est trop longue (2\u00a0000 caractères max). Colle un lien plus court." };
 
   // "localhost:3000" would otherwise parse as a URL whose scheme is "localhost:".
   const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text);
