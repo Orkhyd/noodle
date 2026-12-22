@@ -4,7 +4,7 @@ const PATIENCE = 30_000;
 const checks: [path: string, expected: string, passes: (reply: Response, body: string) => boolean][] = [
   ["/sante", "ok", (reply, body) => reply.ok && body === "ok"],
   ["/", "the gallery", (reply, body) => reply.ok && body.includes('class="brand"')],
-  ["/style.css", "a style sheet", (reply) => reply.ok && /^text\/css/.test(reply.headers.get("content-type") ?? "")],
+  ["/style.css", "a style sheet that browsers check at each visit", (reply) => reply.ok && /^text\/css/.test(reply.headers.get("content-type") ?? "") && reply.headers.get("cache-control") === "no-cache"],
   ["/panel.js", "a script", (reply) => reply.ok && /javascript/.test(reply.headers.get("content-type") ?? "")],
   ["/fonts/archivo.woff2", "the font", (reply) => reply.ok],
   ["/projet/0/etat", "JSON", (reply, body) => reply.ok && JSON.parse(body).pending === false],

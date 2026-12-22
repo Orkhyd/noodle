@@ -61,6 +61,17 @@ export function kindOf(link: string): Kind {
   return "site";
 }
 
+export type Forge = "github" | "gitlab" | "azure" | "gitea" | "other";
+
+export function forgeOf(link: string): Forge {
+  const host = domainOf(link);
+  if (host === "github.com") return "github";
+  if (host === "dev.azure.com" || host.endsWith(".visualstudio.com")) return "azure";
+  if (host.includes("gitlab")) return "gitlab";
+  if (host.includes("gitea")) return "gitea";
+  return "other";
+}
+
 export function domainOf(link: string): string {
   return new URL(link).host.replace(/^www\./, "");
 }

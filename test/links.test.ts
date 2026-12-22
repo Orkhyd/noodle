@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { asksToSignIn, kindOf, parseLink } from "../src/links.ts";
+import { asksToSignIn, forgeOf, kindOf, parseLink } from "../src/links.ts";
 import { chooseMedia, imageType, videoOf } from "../src/media.ts";
 
 const url = (input: string) => {
@@ -65,6 +65,17 @@ test("kinds", () => {
   assert.equal(kindOf("https://github.com/a/b"), "code");
   assert.equal(kindOf("https://a.github.io/b"), "site");
   assert.equal(kindOf("https://notclaude.site"), "site");
+});
+
+test("the place where the code is kept is recognised", () => {
+  const forges = {
+    github: ["https://github.com/zoe/jeu", "https://www.github.com/zoe/jeu"],
+    gitlab: ["https://gitlab.com/zoe/jeu", "https://gitlab.ecole.fr/zoe/jeu"],
+    azure: ["https://dev.azure.com/zoe/jeu/_git/jeu", "https://zoe.visualstudio.com/jeu/_git/jeu"],
+    gitea: ["https://gitea.com/zoe/jeu", "https://gitea.zoe.fr/zoe/jeu"],
+    other: ["https://codeberg.org/zoe/jeu", "https://fauxgithub.com/zoe/jeu", "https://git.zoe.fr/gitlab/github.com"],
+  };
+  for (const [forge, links] of Object.entries(forges)) for (const link of links) assert.equal(forgeOf(link), forge, link);
 });
 
 test("games are recognised", () => {

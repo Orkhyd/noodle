@@ -363,6 +363,19 @@ test("the menu says where one is, and signing out is on the page of the account"
   assert.match(header((await tom.send("/")).body), /Se connecter/);
 });
 
+test("after an update, nobody keeps the old style or the old scripts", async () => {
+  const { visitor } = setup();
+  for (const path of ["/style.css", "/style.css?v=2", "/app.js", "/gl.js", "/favicon.svg", "/icon-192.png"]) {
+    const first = await visitor().send(path);
+    assert.equal(first.headers.get("cache-control"), "no-cache", path);
+    const known = first.headers.get("etag") ?? "";
+    assert.match(known, /^"\w+"$/, path);
+    const again = await visitor().send(path, undefined, { "if-none-match": known });
+    assert.deepEqual([again.status, again.body, again.headers.get("cache-control")], [304, "", "no-cache"], path);
+    assert.equal((await visitor().send(path, undefined, { "if-none-match": '"old"' })).status, 200, path);
+  }
+});
+
 test("every page says where to contribute", async () => {
   const { visitor } = setup();
   for (const path of ["/", "/connexion", "/nulle-part"]) assert.match((await visitor().send(path)).body, /<footer[^>]*>Des trucs à changer\u00a0\? <a href="https:\/\/github\.com\/Orkhyd\/noodle"/, path);
@@ -633,7 +646,7 @@ test("the code of a project is offered to everybody, and its author is told when
   for (const other of [admin, visitor()]) assert.doesNotMatch((await other.send("/")).body, /Ajouter le dépôt/);
   await zoe.send("/projet/1/modifier", { url: "demo.fr", title: "Jeu", codeUrl: "github.com/zoe/jeu" });
   assert.equal(store.project(1)?.codeUrl, "https://github.com/zoe/jeu");
-  assert.match((await visitor().send("/")).body, /class="code" href="https:\/\/github\.com\/zoe\/jeu"/);
+  assert.match((await visitor().send("/")).body, /class="code" data-forge="github" href="https:\/\/github\.com\/zoe\/jeu"/);
   assert.doesNotMatch((await zoe.send("/")).body, /Ajouter le dépôt/);
 });
 

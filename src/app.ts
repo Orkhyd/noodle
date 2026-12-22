@@ -6,6 +6,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, getSignedCookie, setCookie, setSignedCookie } from "hono/cookie";
+import { etag } from "hono/etag";
 import { secureHeaders } from "hono/secure-headers";
 import type { Converter, Visit, Visitor } from "./browser.ts";
 import { type Device, type Member, madeBy, type Project, type ProjectInput, type Store, type VersionInput } from "./db.ts";
@@ -362,7 +363,8 @@ export function createApp(options: {
     }),
   );
 
-  app.get("*", serveStatic({ root: "./public" }));
+  app.get("/:file{.+\\.(css|js|png|svg)}", etag());
+  app.get("*", serveStatic({ root: "./public", onFound: (_path, c) => c.header("Cache-Control", "no-cache") }));
   app.get(
     "/fonts/archivo.woff2",
     serveStatic({

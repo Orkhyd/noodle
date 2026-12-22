@@ -120,7 +120,7 @@ function start() {
     buttons.append(make("a", "button", { ...site, textContent: { code: "Voir le code", game: "Voir le jeu" }[card.dataset.kind] ?? "Ouvrir le site" }));
     const code = card.querySelector(".extras .code")?.cloneNode(true);
     if (code) {
-      code.className = "button quiet";
+      code.className = "button quiet code";
       buttons.append(code);
     }
     buttons.append(button);

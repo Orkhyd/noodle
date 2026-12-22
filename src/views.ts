@@ -1,7 +1,7 @@
 import { html, raw } from "hono/html";
 import { periodOf, shortDate, since } from "./dates.ts";
 import { type Connection, type Member, madeBy, type Project, type ProjectInput, type Version, type VersionInput } from "./db.ts";
-import { domainOf, kindOf } from "./links.ts";
+import { domainOf, forgeOf, kindOf } from "./links.ts";
 import { isApp, isLocal } from "./oauth.ts";
 import { countTags, SUGGESTED, tagsOf } from "./tags.ts";
 
@@ -64,8 +64,8 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   <link rel="apple-touch-icon" href="/icon-192.png?v=3">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/style.css">
-  <script type="module" src="/panel.js"></script>
+  <link rel="stylesheet" href="/style.css?v=2">
+  <script type="module" src="/panel.js?v=2"></script>
   <script type="module" src="/app.js"></script>
   <script type="module" src="/theme.js"></script>
 </head>
@@ -135,7 +135,7 @@ function card(project: Project, now: number, options: { sticker: string; version
       project.madeWith || project.codeUrl || options.canEdit
         ? html`<p class="extras">
             ${project.madeWith ? html`<a href="/?q=${encodeURIComponent(project.madeWith)}" data-search="${project.madeWith}">${project.madeWith}</a>` : ""}
-            ${project.codeUrl ? html`<a class="code" href="${project.codeUrl}" target="_blank" rel="noopener">Voir le code</a>` : ""}
+            ${project.codeUrl ? html`<a class="code" data-forge="${forgeOf(project.codeUrl)}" href="${project.codeUrl}" target="_blank" rel="noopener">Voir le code</a>` : ""}
             ${options.mine && !project.codeUrl && kind !== "code" ? html`<a href="/projet/${project.id}/modifier#codeUrl">Ajouter le dépôt</a>` : ""}
             ${options.mine && bare ? html`<a href="/projet/${project.id}/modifier#image">Ajouter une image</a>` : ""}
             ${
