@@ -77,14 +77,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .hero { display: none; }
 @media (min-width: 900.02px) {
   html:has(.cards) { scrollbar-gutter: stable; }
-  body:has(.hero) { min-height: calc(200vh + 40px); }
-  .hero { position: relative; z-index: 5; display: flex; flex-direction: column; justify-content: flex-end; overflow: clip; height: calc(100vh + 40px); margin: 0 calc(-58vw - 16px) 0 -20px; padding: 40px 40px 180px; background: linear-gradient(#f58021, #f58021) no-repeat 0 0 / 100% calc(100% - 78px); color: #343434; font-family: "Archivo", sans-serif; cursor: default; -webkit-user-select: none; user-select: none; }
-  .hero::after { content: ""; position: absolute; inset: auto 0 0; height: 122px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 290 122' width='290' height='122'%3E%3Cg fill='none'%3E%3Cpath d='M-145 52C-92.2 52 -52.8 18 0 18C52.8 18 92.2 52 145 52C197.8 52 237.2 18 290 18C342.8 18 382.2 52 435 52' stroke='%23f58021' stroke-width='32'/%3E%3Cpath d='M-145 52C-92.2 52 -52.8 18 0 18C52.8 18 92.2 52 145 52C197.8 52 237.2 18 290 18C342.8 18 382.2 52 435 52' stroke='%23fff' stroke-width='20'/%3E%3Cpath d='M-145 78C-92.2 78 -52.8 44 0 44C52.8 44 92.2 78 145 78C197.8 78 237.2 44 290 44C342.8 44 382.2 78 435 78' stroke='%23f58021' stroke-width='32'/%3E%3Cpath d='M-145 78C-92.2 78 -52.8 44 0 44C52.8 44 92.2 78 145 78C197.8 78 237.2 44 290 44C342.8 44 382.2 78 435 78' stroke='%23fff' stroke-width='20'/%3E%3Cpath d='M-145 104C-92.2 104 -52.8 70 0 70C52.8 70 92.2 104 145 104C197.8 104 237.2 70 290 70C342.8 70 382.2 104 435 104' stroke='%23f58021' stroke-width='32'/%3E%3Cpath d='M-145 104C-92.2 104 -52.8 70 0 70C52.8 70 92.2 104 145 104C197.8 104 237.2 70 290 70C342.8 70 382.2 104 435 104' stroke='%23fff' stroke-width='20'/%3E%3C/g%3E%3C/svg%3E") repeat-x var(--slide, 0) 0; }
-  .hero p { display: flex; justify-content: space-between; align-items: baseline; line-height: 0.88; white-space: pre; contain: layout; }
-  .hero p:first-child { color: #fff; }
-  .hero p + p + p { margin-top: 0.18em; }
-  .hero svg { flex: none; overflow: visible; }
-  .hero .probe { position: absolute; visibility: hidden; font-size: 100px; }
+  body:has(.hero) { min-height: 200vh; }
+  .hero { position: relative; z-index: 5; display: block; overflow: clip; height: 100vh; margin: 0 calc(-58vw - 16px) 0 -20px; background: #f58021; }
+  .hero svg { display: block; width: 100%; height: 100%; overflow: visible; }
 }
 
 /* Header */

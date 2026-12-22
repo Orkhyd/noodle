@@ -1,3 +1,4 @@
+import { STRIPE } from "/bowl.js";
 import { calm } from "/gl.js";
 
 const ORANGE = "#f58021";
@@ -10,7 +11,7 @@ const RIM = [0.14, 0.32, 0.5, 0.68, 0.86].map((along) => ({
   x: 58.8 + 94.7 * along - CENTRE.x,
   y: 131 - 33.3 * along + 14 * along * (1 - along) - 9 - CENTRE.y,
 }));
-const STRIPE = new Path2D("M61.327,120.6L60.826,117.292C90.174,112.846 117.686,103.175 143.362,88.281L145.041,91.176C118.998,106.282 91.094,116.09 61.327,120.6Z");
+const stripe = new Path2D(STRIPE);
 const EGG = new Path2D("M0 -56C30 -56 46 -18 46 10C46 38 26 56 0 56C-26 56 -46 38 -46 10C-46 -18 -30 -56 0 -56z");
 
 const GUARD = 1200;
@@ -230,7 +231,7 @@ function serve({ svg, bowl, noodles, shapes }) {
     pen.fillStyle = DARK;
     for (const shape of shapes) pen.fill(shape);
     pen.fillStyle = ORANGE;
-    pen.fill(STRIPE);
+    pen.fill(stripe);
     pen.restore();
   }
 
