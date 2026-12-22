@@ -352,6 +352,31 @@ test("the menu says where one is, and signing out is on the page of the account"
   assert.match(header((await tom.send("/")).body), /Se connecter/);
 });
 
+test("anyone can choose the theme, and every page keeps it", async () => {
+  const { visitor } = setup();
+  const lea = visitor();
+  const worn = async (path = "/") => /<html lang="fr" data-theme="([^"]*)">/.exec((await lea.send(path)).body)?.[1];
+  assert.equal(await worn(), "auto");
+  for (const theme of ["dark", "light", "auto"]) {
+    assert.equal((await lea.send("/theme", { theme })).status, 303);
+    for (const path of ["/", "/connexion", "/nulle-part"]) assert.equal(await worn(path), theme, path);
+  }
+  await lea.join("Léa");
+  const pressed = async (form?: Record<string, string>) => [...(await lea.send("/moi", form)).body.matchAll(/value="(\w+)" aria-pressed="true"/g)].map(([, theme]) => theme);
+  assert.deepEqual(await pressed(), ["auto"]);
+  await lea.send("/theme", { theme: "dark" });
+  assert.deepEqual(await pressed(), ["dark"]);
+  assert.deepEqual(await pressed({ name: "" }), ["dark"]);
+  await lea.send("/theme", { theme: '"><script>' });
+  assert.equal(await worn(), "auto");
+  lea.jar.set("theme", "%22%3E%3Cscript%3E");
+  assert.equal(await worn(), "auto");
+
+  const back = async (referer: string) => (await lea.send("/theme", { theme: "dark" }, { referer })).location;
+  assert.equal(await back("http://localhost/ia?a=1"), "http://localhost/ia?a=1");
+  for (const other of ["https://pirate.fr/", "http://localhost.pirate.fr/", "//pirate.fr", ""]) assert.equal(await back(other), "/", other);
+});
+
 test("a picture that cannot be used is explained, and nothing is added", async () => {
   const { visitor, store } = setup();
   const zoe = visitor();

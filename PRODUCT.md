@@ -42,6 +42,7 @@ Being a showcase for people outside the class was offered as a goal and not chos
 
 - **Publishing:** address, title, description, up to 5 tags, tool used, repository, co-authors, own picture. Only the first author and the admin choose the team and remove the project.
 - **Browsing:** search, filter by tag, preview of the selected project, marks for what is new since the previous visit.
+- **Theme:** light, dark, or the one of the device. The choice stays in the browser. The button is in the header on a computer, on « Ton compte » on a phone.
 - **Privacy:** the class sees first names only, with up to three letters of the family name when two people share one. Full names and e-mail addresses are for the admin. People choose the name shown.
 - **Same rules everywhere:** the form and the AI go through the same checks.
 - **Pictures can be missing:** some sites, claude.ai among them, turn automated browsers away. A project must still look complete without one.

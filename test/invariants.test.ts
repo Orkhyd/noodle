@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { html } from "hono/html";
 import { createApp } from "../src/app.ts";
 import { openStore } from "../src/db.ts";
+import { layout, type Theme } from "../src/views.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const read = (path: string) => readFileSync(join(root, path), "utf8");
@@ -48,7 +50,7 @@ test("addresses typed by visitors are only opened through the guard", () => {
 });
 
 test("a new address that changes something is closed to people who may not use it", async () => {
-  const OPEN = ["/quitter", "/abonnements", "/abonnements/liste", "/oauth/inscription", "/oauth/jeton"];
+  const OPEN = ["/quitter", "/theme", "/abonnements", "/abonnements/liste", "/oauth/inscription", "/oauth/jeton"];
   const FOR_PEOPLE_WHO_WAIT = ["/connexion/alertes"];
   const PUBLIC_PROJECT_PAGES = ["GET /projet/1/etat"];
   const shotsDir = mkdtempSync(join(tmpdir(), "noodle-"));
@@ -122,11 +124,19 @@ test("pages only use what the content security policy lets through", () => {
   }
 });
 
-test("the bars of a phone take the colour of the page", () => {
+test("the bars of a phone take the colour of the page", async () => {
   const [, light, dark] = /--bg: light-dark\((#\w+), (#\w+)\)/.exec(read("public/style.css")) ?? [];
-  for (const [scheme, colour] of [["light", light], ["dark", dark]]) {
-    const tag = `<meta name="theme-color" media="(prefers-color-scheme: ${scheme})" content="${colour}">`;
-    assert.ok(read("src/views.ts").includes(tag), `src/views.ts: the page needs ${tag}, the same colour as --bg in public/style.css. Without it, the installed site shows a bar of another colour.`);
+  const media: Record<Theme, [string, string]> = {
+    auto: ["(prefers-color-scheme: light)", "(prefers-color-scheme: dark)"],
+    light: ["all", "not all"],
+    dark: ["not all", "all"],
+  };
+  for (const theme of ["auto", "light", "dark"] as const) {
+    const page = String(await layout({ name: "Noodle", className: "", url: "" }, { person: null, session: null, waiting: 0 }, { path: "/", theme, body: html`` }));
+    for (const [index, colour] of [light, dark].entries()) {
+      const tag = `<meta name="theme-color" media="${media[theme][index]}" content="${colour}">`;
+      assert.ok(page.includes(tag), `src/views.ts: with the theme "${theme}", the page needs ${tag}, the same colour as --bg in public/style.css. Without it, the installed site shows a bar of another colour.`);
+    }
   }
   for (const name of ["theme_color", "background_color"]) {
     assert.ok(read("src/app.ts").includes(`${name}: "${dark}"`), `src/app.ts: ${name} must be ${dark}. The manifest has one colour for both schemes, and white dazzles in the dark while the site opens.`);

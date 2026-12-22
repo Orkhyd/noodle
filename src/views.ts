@@ -9,6 +9,7 @@ type Markup = ReturnType<typeof html>;
 export type Session = Pick<Member, "id" | "name"> & { admin: boolean };
 export type Viewer = { person: Member | null; session: Session | null; waiting: number };
 export type Site = { name: string; className: string; url: string };
+export type Theme = "auto" | "light" | "dark";
 export type FieldErrors = Partial<Record<keyof ProjectInput | "image", string>>;
 
 const SHOWN_TAGS = 12;
@@ -29,17 +30,26 @@ function menu({ person, session, waiting }: Viewer, here: (path: string) => Mark
         <a class="me" href="/moi" aria-label="${session.name}, ton compte"${here("/moi")}>${session.name}</a>`;
 }
 
-export function layout(site: Site, viewer: Viewer, page: { title?: string; path: string; body: Markup }): Markup {
+const THEMES: [theme: Theme, name: string][] = [["auto", "automatique"], ["light", "clair"], ["dark", "sombre"]];
+
+export const themeOf = (value: unknown): Theme => THEMES.find(([theme]) => theme === value)?.[0] ?? "auto";
+
+const themeSwitch = () => html`<form class="theme" method="post" action="/theme">
+        ${THEMES.map(([theme, name]) => html`<button name="theme" value="${theme}" aria-label="Passer au thème ${name}" title="Passer au thème ${name}"></button>`)}
+      </form>`;
+
+export function layout(site: Site, viewer: Viewer, page: { title?: string; path: string; theme: Theme; body: Markup }): Markup {
   const here = (path: string) => (path === page.path ? raw(' aria-current="page"') : "");
+  const wornIn = (scheme: Theme) => (page.theme === "auto" ? `(prefers-color-scheme: ${scheme})` : page.theme === scheme ? "all" : "not all");
   return html`<!doctype html>
-<html lang="fr">
+<html lang="fr" data-theme="${page.theme}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
-  <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
-  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#121214">
+  <meta name="color-scheme" content="${page.theme === "auto" ? "light dark" : page.theme}">
+  <meta name="theme-color" media="${wornIn("light")}" content="#ffffff">
+  <meta name="theme-color" media="${wornIn("dark")}" content="#121214">
   <meta name="theme-color" content="#f58021">
   <meta property="og:site_name" content="${site.name}">
   <meta property="og:title" content="Pose ton projet, teste ceux de la classe">
@@ -57,6 +67,7 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/panel.js"></script>
   <script type="module" src="/app.js"></script>
+  <script type="module" src="/theme.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Aller au contenu</a>
@@ -65,6 +76,7 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
     ${site.className ? html`<span class="class-name">${site.className}</span>` : ""}
     <div class="top-actions">
       <nav class="menu" aria-label="Menu">${menu(viewer, here)}</nav>
+      ${themeSwitch()}
       <a class="button" href="/ajouter"${here("/ajouter")}>Ajouter<span> un projet</span></a>
     </div>
   </header>
@@ -330,8 +342,8 @@ export function aiPage(options: { siteName: string; address: string; connections
   </section>`;
 }
 
-export function accountPage(options: { person: Member; value: string; error?: string; notice?: string }): Markup {
-  const { person, value, error, notice } = options;
+export function accountPage(options: { person: Member; value: string; theme: Theme; error?: string; notice?: string }): Markup {
+  const { person, value, theme: worn, error, notice } = options;
   return html`<section class="narrow">
     ${notice ? html`<p class="notice" role="status">${notice}</p>` : ""}
     <h1>Ton compte</h1>
@@ -342,6 +354,12 @@ export function accountPage(options: { person: Member; value: string; error?: st
       })}
       <button class="button">Enregistrer</button>
     </form>
+    <div class="themes">
+      <h2 id="themes">Thème</h2>
+      <form class="choices" method="post" action="/theme" aria-labelledby="themes">
+        ${THEMES.map(([theme, name]) => html`<button class="button quiet" name="theme" value="${theme}" aria-pressed="${String(theme === worn)}">${name[0]?.toUpperCase()}${name.slice(1)}</button>`)}
+      </form>
+    </div>
     ${googleAccount(person)}
   </section>`;
 }

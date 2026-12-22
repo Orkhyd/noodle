@@ -16,7 +16,7 @@ import { imageType, type MediaInfo } from "./media.ts";
 import { createOAuth, isApp } from "./oauth.ts";
 import { type Message, type Push, readDevice } from "./push.ts";
 import { countTags, readTags } from "./tags.ts";
-import { accountPage, aiPage, consentPage, decisionPage, type FieldErrors, gallery, layout, messagePage, peoplePage, projectForm, type Session, signInPage, slidesOf, type Team, versionForm, versionLabel } from "./views.ts";
+import { accountPage, aiPage, consentPage, decisionPage, type FieldErrors, gallery, layout, messagePage, peoplePage, projectForm, type Session, signInPage, slidesOf, type Team, themeOf, versionForm, versionLabel } from "./views.ts";
 
 export type Config = {
   siteName: string;
@@ -266,12 +266,13 @@ export function createApp(options: {
     c.req.header("x-forwarded-proto")?.split(",")[0] === "https" || c.req.url.startsWith("https:");
   const cookieOptions = (c: Context) =>
     ({ path: "/", httpOnly: true, sameSite: "Lax", secure: isHttps(c), maxAge: YEAR }) as const;
+  const wornBy = (c: Context) => themeOf(getCookie(c, "theme"));
   const page = (c: Context<Env>, title: string, body: Parameters<typeof layout>[2]["body"], status: 200 | 400 | 404 | 413 | 503 = 200) =>
     c.html(
       layout(
         { name: config.siteName, className: config.className, url: config.siteUrl },
         { person: c.get("person"), session: c.get("session"), waiting: c.get("session")?.admin ? store.countWaiting() : 0 },
-        { title, path: c.req.path, body },
+        { title, path: c.req.path, theme: wornBy(c), body },
       ),
       status,
     );
@@ -401,6 +402,13 @@ export function createApp(options: {
     );
   });
 
+  app.post("/theme", async (c) => {
+    const { theme } = await c.req.parseBody();
+    const from = c.req.header("referer") ?? "";
+    setCookie(c, "theme", themeOf(theme), { ...cookieOptions(c), httpOnly: false });
+    return c.redirect(URL.canParse(from) && new URL(from).host === c.req.header("host") ? from : "/", 303);
+  });
+
   // --- Joining -----------------------------------------------------------------------------------
 
   function nextPage(value: unknown): string {
@@ -492,7 +500,7 @@ export function createApp(options: {
     const person = c.get("session") && c.get("person");
     if (!person) return c.redirect("/connexion?suite=/moi");
     c.header("Cache-Control", "no-store");
-    return page(c, "Ton compte", accountPage({ person, value: person.givenName, notice: NOTICES[c.req.query("fait") ?? ""] }));
+    return page(c, "Ton compte", accountPage({ person, value: person.givenName, theme: wornBy(c), notice: NOTICES[c.req.query("fait") ?? ""] }));
   });
 
   app.post("/moi", async (c) => {
@@ -500,7 +508,7 @@ export function createApp(options: {
     if (!person) return c.redirect("/connexion?suite=/moi", 303);
     const { name: typed } = await c.req.parseBody();
     const name = nameFrom(typed);
-    if (!name) return page(c, "Ton compte", accountPage({ person, value: text(typed, 40), error: "Écris un prénom, avec au moins une lettre." }), 400);
+    if (!name) return page(c, "Ton compte", accountPage({ person, value: text(typed, 40), theme: wornBy(c), error: "Écris un prénom, avec au moins une lettre." }), 400);
     store.rename(person.id, name);
     return c.redirect("/moi?fait=nom", 303);
   });
