@@ -11,6 +11,8 @@ hosted wherever they are; Noodle keeps the link, a short description and a pictu
   and addresses are for the admin.
 - **The code can come with the demo.** A project has a field for its repository, shown as "Voir le code". The
   form warns when the repository cannot be opened by everyone.
+- **Tags say what a project is** (jeu, CV, appli mobile…), and filter the page. Some are suggested, others can be made
+  up; "Jeux" and "jeu" are the same one (`src/tags.ts`). The address gives some by itself: itch.io is a "jeu".
 - **An AI can do it.** Each person can connect their own (Claude, Claude Code, ChatGPT, Cursor…) from the "Mon IA"
   page, then ask it to add a project, update it or announce a version. See below.
 - **What is new** is marked for each visitor, compared with their previous visit.
@@ -79,6 +81,8 @@ The site is also a remote MCP server, at `PUBLIC_URL` followed by `/mcp`. The "M
   accepts (`src/oauth.ts`). Only accepted people can, and removing their access also stops their AI at once.
 - **Its own projects only.** An AI sees and changes the projects of the person who connected it, even the admin's:
   texts written by others could otherwise talk it into changing their projects.
+- **Tags without asking.** The tools ask the AI to tag each new project, from a fixed list. It never reads the tags of
+  others, for the reason above.
 - **Same rules as the forms.** Both go through `checkProject` and `checkVersion` in `src/app.ts`. The tools are in
   `src/mcp.ts`.
 - Access lasts an hour and renews itself. A connection that is not used for 90 days ends.

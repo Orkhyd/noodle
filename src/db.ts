@@ -15,6 +15,7 @@ export type Project = {
   madeWith: string;
   partners: string;
   codeUrl: string;
+  tags: string[];
   memberId: number;
   author: string;
   createdAt: number;
@@ -34,14 +35,14 @@ export type Device = { endpoint: string; p256dh: string; auth: string };
 
 export type Connection = { id: number; memberId: number; clientId: string; name: string; redirect: string; turn: number; createdAt: number; renewedAt: number; usedAt: number };
 
-export type ProjectInput = Pick<Project, "url" | "title" | "description" | "madeWith" | "partners" | "codeUrl">;
+export type ProjectInput = Pick<Project, "url" | "title" | "description" | "madeWith" | "partners" | "codeUrl" | "tags">;
 
 export type Store = ReturnType<typeof openStore>;
 
 const SELECT = `
   SELECT p.id, p.url, p.title, p.description, p.made_with AS madeWith, p.partners, p.code_url AS codeUrl,
          p.member_id AS memberId, p.created_at AS createdAt,
-         p.shot_at AS shotAt, p.shot_pending AS shotPending, p.own_image_at AS ownImageAt, p.media
+         p.shot_at AS shotAt, p.shot_pending AS shotPending, p.own_image_at AS ownImageAt, p.media, p.tags
   FROM projects p`;
 
 const MEMBERS = "SELECT id, name, full_name AS fullName, email, status, google_id AS googleId, created_at AS createdAt FROM members";
@@ -94,7 +95,8 @@ export function openStore(path: string) {
       shot_at INTEGER,
       shot_pending INTEGER NOT NULL DEFAULT 1,
       media TEXT NOT NULL DEFAULT '[]',
-      own_image_at INTEGER
+      own_image_at INTEGER,
+      tags TEXT NOT NULL DEFAULT '[]'
     );
     CREATE TABLE IF NOT EXISTS versions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -133,11 +135,8 @@ export function openStore(path: string) {
     );
   `);
 
-  if (!db.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name = 'media'").get()) {
-    db.exec("ALTER TABLE projects ADD COLUMN media TEXT NOT NULL DEFAULT '[]'");
-  }
-  if (!db.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name = 'own_image_at'").get()) {
-    db.exec("ALTER TABLE projects ADD COLUMN own_image_at INTEGER");
+  for (const [column, type] of [["media", "TEXT NOT NULL DEFAULT '[]'"], ["own_image_at", "INTEGER"], ["tags", "TEXT NOT NULL DEFAULT '[]'"]]) {
+    if (!db.prepare(`SELECT 1 FROM pragma_table_info('projects') WHERE name = '${column}'`).get()) db.exec(`ALTER TABLE projects ADD COLUMN ${column} ${type}`);
   }
 
   function shownNames(): Map<number, string> {
@@ -150,7 +149,7 @@ export function openStore(path: string) {
   function read(where: string, ...values: (string | number)[]): Project[] {
     const names = shownNames();
     const rows = db.prepare(`${SELECT} ${where}`).all(...values);
-    return rows.map((row) => ({ ...row, author: names.get(Number(row.memberId)), media: JSON.parse(String(row.media)) })) as unknown as Project[];
+    return rows.map((row) => ({ ...row, author: names.get(Number(row.memberId)), media: JSON.parse(String(row.media)), tags: JSON.parse(String(row.tags)) })) as unknown as Project[];
   }
 
   const readVersions = (where: string, ...values: number[]) =>
@@ -230,16 +229,16 @@ export function openStore(path: string) {
     add(input: ProjectInput, memberId: number, now: number): number {
       const result = db
         .prepare(
-          `INSERT INTO projects (url, title, description, made_with, partners, code_url, member_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO projects (url, title, description, made_with, partners, code_url, tags, member_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(input.url, input.title, input.description, input.madeWith, input.partners, input.codeUrl, memberId, now);
+        .run(input.url, input.title, input.description, input.madeWith, input.partners, input.codeUrl, JSON.stringify(input.tags), memberId, now);
       return Number(result.lastInsertRowid);
     },
     update(id: number, input: ProjectInput) {
       db.prepare(
-        "UPDATE projects SET url = ?, title = ?, description = ?, made_with = ?, partners = ?, code_url = ? WHERE id = ?",
-      ).run(input.url, input.title, input.description, input.madeWith, input.partners, input.codeUrl, id);
+        "UPDATE projects SET url = ?, title = ?, description = ?, made_with = ?, partners = ?, code_url = ?, tags = ? WHERE id = ?",
+      ).run(input.url, input.title, input.description, input.madeWith, input.partners, input.codeUrl, JSON.stringify(input.tags), id);
     },
     setOwnImage(id: number, at: number | null) {
       db.prepare("UPDATE projects SET own_image_at = ? WHERE id = ?").run(at, id);

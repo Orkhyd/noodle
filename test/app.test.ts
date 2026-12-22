@@ -205,6 +205,32 @@ test("a project can come with its own picture, which stays until its author take
   assert.deepEqual(readdirSync(shotsDir), ["1.jpg"]);
 });
 
+test("tags say what a project is, and everybody can filter with them", async () => {
+  const { visitor, store } = setup();
+  const [zoe, tom] = [visitor(), visitor()];
+  await zoe.join("Zoé");
+  await tom.join("Tom");
+  await zoe.send("/ajouter", { url: "a.fr", title: "A", tags: "Jeux, Quiz" });
+  await tom.send("/ajouter", { url: "tom.itch.io/b", title: "B" });
+  await tom.send("/ajouter", { url: "c.fr", title: "C", tags: "quiz" });
+  assert.deepEqual(store.projects().map(({ tags }) => tags), [["quiz"], [], ["jeu", "quiz"]]);
+
+  const home = (await visitor().send("/")).body;
+  assert.match(home, /data-tag-filter="jeu" aria-pressed="false">jeu <span>2</);
+  assert.match(home, /data-tag-filter="quiz" aria-pressed="false">quiz <span>2</);
+  assert.ok(home.includes('data-tags="[&quot;jeu&quot;,&quot;quiz&quot;]"') && home.includes('href="/?tag=jeu" data-tag="jeu"'));
+
+  const form = (await zoe.send("/projet/1/modifier")).body;
+  assert.ok(form.includes('value="jeu, quiz"') && form.includes('data-suggest="quiz"') && form.includes('data-suggest="CV"'));
+  await zoe.send("/projet/1/modifier", { url: "a.fr", title: "A2" });
+  assert.deepEqual(store.project(1)?.tags, ["jeu", "quiz"], "a form opened before tags existed does not erase them");
+  const tooMany = await zoe.send("/projet/1/modifier", { url: "a.fr", title: "A2", tags: "a,b,c,d,e,f" });
+  assert.equal(tooMany.status, 400);
+  assert.ok(tooMany.body.includes("Cinq tags au plus") && tooMany.body.includes('value="a, b, c, d, e, f"'));
+  await zoe.send("/projet/1/modifier", { url: "a.fr", title: "A2", tags: "" });
+  assert.deepEqual(store.project(1)?.tags, []);
+});
+
 test("a picture that cannot be used is explained, and nothing is added", async () => {
   const { visitor, store } = setup();
   const zoe = visitor();

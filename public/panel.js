@@ -111,7 +111,7 @@ function start() {
 
     const words = make("div", "words");
     const title = make("h2", "", { textContent: link.textContent });
-    words.append(title, ...[".description", ".meta"].map((part) => card.querySelector(part)?.cloneNode(true)).filter(Boolean));
+    words.append(title, ...[".description", ".meta", ".tags"].map((part) => card.querySelector(part)?.cloneNode(true)).filter(Boolean));
     const actions = make("div", "actions");
     const buttons = make("p", "buttons");
     const links = make("p", "links");

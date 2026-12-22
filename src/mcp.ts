@@ -2,6 +2,7 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Project, ProjectInput, Version, VersionInput } from "./db.ts";
 import type { Access } from "./oauth.ts";
+import { MAX_TAG, MAX_TAGS, SUGGESTED } from "./tags.ts";
 
 export type Actions = {
   projectsOf: (memberId: number) => { project: Project; versions: Version[] }[];
@@ -22,6 +23,7 @@ You act for the signed-in person and only see and change their own projects.
 Classmates read these texts: write them in French, plainly, unless asked otherwise.
 Call list_my_projects first to find the id of a project, or to see whether it is already there. If it is, update it instead of adding it again.
 Take what you can from the project you are working on (public address, repository, title, what it does) and only ask for what is missing. The address must be public, never localhost.
+Always give a new project 1 to 3 tags that say what it is (jeu, CV, appli mobile…): classmates filter the page with them. Work them out yourself from the project. When projects of the person have no tags, offer to add some.
 Pictures cannot be sent from here. For something a picture of the address does not show well, such as a browser extension or a mobile app, tell the person that they can add their own on the edit page of the project.
 update_project corrects the listing and tells nobody. announce_version sends a notification to everybody who follows the project: keep it for big news, and only call it when the person wants to announce something.`;
 
@@ -34,8 +36,14 @@ const FIELDS = {
   made_with: text(40).describe("Main tool it was made with, for example Claude Code, Cursor or Lovable"),
   partners: text(120).describe("First names of the other people who made it, if any"),
   code_url: text(2000).describe("Public repository of the code"),
+  tags: z
+    .array(text(MAX_TAG))
+    .max(MAX_TAGS)
+    .describe(`1 to 3 short tags in French that say what the project is, not what it was made with. Use these when they fit: ${SUGGESTED.join(", ")}. Otherwise make up a short one, such as quiz or recettes`),
 };
-type Fields = { [name in keyof typeof FIELDS]?: string | undefined };
+type Fields = { [name in Exclude<keyof typeof FIELDS, "tags">]?: string | undefined } & { tags?: string[] | undefined };
+
+const NO_TAGS = "\nThis project has no tags yet. Add 1 to 3 with update_project, for example jeu, CV or appli mobile, so that classmates can find it.";
 
 const say = (content: unknown) => ({ content: [{ type: "text" as const, text: typeof content === "string" ? content : JSON.stringify(content, null, 2) }] });
 const fail = (message: string) => ({ ...say(message), isError: true });
@@ -48,6 +56,7 @@ const inputOf = (fields: Fields, before?: Project): ProjectInput => ({
   madeWith: fields.made_with ?? before?.madeWith ?? "",
   partners: fields.partners ?? before?.partners ?? "",
   codeUrl: fields.code_url ?? before?.codeUrl ?? "",
+  tags: fields.tags ?? before?.tags ?? [],
 });
 
 export function createMcp({ actions, siteName, siteUrl }: { actions: Actions; siteName: string; siteUrl: string }) {
@@ -65,6 +74,7 @@ export function createMcp({ actions, siteName, siteUrl }: { actions: Actions; si
       made_with: project.madeWith,
       partners: project.partners,
       code_url: project.codeUrl,
+      tags: project.tags,
       preview: project.ownImageAt ? "a picture chosen by the person" : project.shotPending ? "being taken" : project.shotAt ? "ready" : "none, the site could not be captured",
       versions: versions.map((version) => ({ id: version.id, name: version.name, changes: version.changes, announced: new Date(version.createdAt).toISOString() })),
     };
@@ -90,15 +100,15 @@ export function createMcp({ actions, siteName, siteUrl }: { actions: Actions; si
       "add_project",
       {
         title: "Ajouter un projet",
-        description: "Adds a project to the class page, visible to everybody at once. The picture is taken automatically.",
-        inputSchema: z.object({ url: FIELDS.url, title: FIELDS.title, description: FIELDS.description.optional(), made_with: FIELDS.made_with.optional(), partners: FIELDS.partners.optional(), code_url: FIELDS.code_url.optional() }),
+        description: "Adds a project to the class page, visible to everybody at once. Include tags. The picture is taken automatically.",
+        inputSchema: z.object({ url: FIELDS.url, title: FIELDS.title, tags: FIELDS.tags.optional(), description: FIELDS.description.optional(), made_with: FIELDS.made_with.optional(), partners: FIELDS.partners.optional(), code_url: FIELDS.code_url.optional() }),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       },
       async (fields) => {
         const { values, errors } = actions.check(inputOf(fields));
         if (Object.keys(errors).length) return fail(failures(errors));
         const added = actions.add(values, memberId);
-        return say(`Added with id ${added}: ${pageOf(added)}${await codeWarning(values.codeUrl)}`);
+        return say(`Added with id ${added}: ${pageOf(added)}${values.tags.length ? "" : NO_TAGS}${await codeWarning(values.codeUrl)}`);
       },
     );
 
@@ -106,8 +116,8 @@ export function createMcp({ actions, siteName, siteUrl }: { actions: Actions; si
       "update_project",
       {
         title: "Modifier un projet",
-        description: "Changes the listing of a project. Only give the fields to change; an empty text clears an optional one. Followers are not notified.",
-        inputSchema: z.object({ id, url: FIELDS.url.optional(), title: FIELDS.title.optional(), description: FIELDS.description.optional(), made_with: FIELDS.made_with.optional(), partners: FIELDS.partners.optional(), code_url: FIELDS.code_url.optional() }),
+        description: "Changes the listing of a project. Only give the fields to change; an empty text clears an optional one, and tags replace all the previous ones. Followers are not notified.",
+        inputSchema: z.object({ id, url: FIELDS.url.optional(), title: FIELDS.title.optional(), tags: FIELDS.tags.optional(), description: FIELDS.description.optional(), made_with: FIELDS.made_with.optional(), partners: FIELDS.partners.optional(), code_url: FIELDS.code_url.optional() }),
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       },
       async ({ id: projectId, ...fields }) => {

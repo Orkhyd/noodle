@@ -8,58 +8,72 @@ const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const search = $("#search");
 if (search) {
   const fold = (text) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-  const cards = $$(".cards .card").map((node) => ({ node, words: fold(node.dataset.words) }));
+  const cards = $$(".cards .card").map((node) => ({ node, words: fold(node.dataset.words), tags: JSON.parse(node.dataset.tags) }));
   const authors = new Set($$(".cards .meta [data-search]").map((link) => fold(link.dataset.search)));
-  const buttons = $$("[data-kind-filter]");
-  let kind = "";
+  const buttons = $$("[data-tag-filter]");
+  let tag = "";
 
   const apply = () => {
     const typed = fold(search.value).trim();
     const wanted = authors.has(typed) ? [typed] : typed.split(/\s+/).filter(Boolean);
     let shown = 0;
-    for (const { node, words } of cards) {
-      const visible = (!kind || node.dataset.kind === kind) && wanted.every((word) => words.includes(word));
+    for (const { node, words, tags } of cards) {
+      const visible = (!tag || tags.includes(tag)) && wanted.every((word) => words.includes(word));
       node.hidden = !visible;
       if (visible) shown++;
     }
     for (const section of $$(".period")) section.hidden = !$(".card:not([hidden])", section);
-    for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.kindFilter === kind));
+    for (const button of buttons) {
+      const chosen = button.dataset.tagFilter === tag;
+      button.setAttribute("aria-pressed", String(chosen));
+      button.hidden = "rare" in button.dataset && !chosen;
+      if (chosen) button.parentElement.scrollLeft = button.offsetLeft - 60;
+    }
     $(".no-match").hidden = shown > 0;
     document.dispatchEvent(new Event("filtered"));
 
     // Keep the address shareable, and drop the one-time notice from it.
     const query = new URLSearchParams();
     if (search.value.trim()) query.set("q", search.value.trim());
-    if (kind) query.set("type", kind);
+    if (tag) query.set("tag", tag);
     history.replaceState(null, "", `${location.pathname}${query.size ? `?${query}` : ""}${location.hash}`);
   };
 
   const params = new URLSearchParams(location.search);
   search.value = params.get("q") ?? "";
-  if (buttons.some((button) => button.dataset.kindFilter === params.get("type"))) kind = params.get("type");
+  if (buttons.some((button) => button.dataset.tagFilter === params.get("tag"))) tag = params.get("tag");
   $(".filters").hidden = false;
   apply();
 
   search.addEventListener("input", apply);
   for (const button of buttons) {
     button.addEventListener("click", () => {
-      kind = button.dataset.kindFilter;
+      tag = button.dataset.tagFilter;
       apply();
     });
   }
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest("[data-tag]");
+    if (!link || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    search.value = "";
+    tag = link.dataset.tag;
+    apply();
+    scrollTo({ top: 0 });
+  });
   for (const link of $$("[data-search]")) {
     link.addEventListener("click", (event) => {
       if (event.ctrlKey || event.metaKey || event.shiftKey) return;
       event.preventDefault();
       search.value = link.dataset.search;
-      kind = "";
+      tag = "";
       apply();
       scrollTo({ top: 0 });
     });
   }
   $("#clear").addEventListener("click", () => {
     search.value = "";
-    kind = "";
+    tag = "";
     apply();
     search.focus();
   });
@@ -98,7 +112,7 @@ for (const shot of $$("[data-pending]")) {
 
 const form = $("#project-form");
 if (form) {
-  const { url, codeUrl, title, description, image } = form.elements;
+  const { url, codeUrl, title, description, tags, image } = form.elements;
   const preview = $("#preview");
   const shot = $(".shot", preview);
   const status = $("#preview-status");
@@ -207,6 +221,28 @@ if (form) {
     read();
   };
 
+  const suggestions = $$("[data-suggest]");
+  const same = (a, b) => a.localeCompare(b, "fr", { sensitivity: "base" }) === 0;
+  const typedTags = () => tags.value.split(/[,;]/).map((tag) => tag.trim()).filter(Boolean);
+  const showSuggestions = () => {
+    const typed = typedTags();
+    for (const button of suggestions) {
+      const chosen = typed.some((tag) => same(tag, button.dataset.suggest));
+      button.setAttribute("aria-pressed", String(chosen));
+      button.disabled = !chosen && typed.length >= 5;
+    }
+  };
+  for (const button of suggestions) {
+    button.addEventListener("click", () => {
+      const others = typedTags().filter((tag) => !same(tag, button.dataset.suggest));
+      const chosen = button.getAttribute("aria-pressed") === "true";
+      tags.value = (chosen ? others : [...others, button.dataset.suggest]).join(", ");
+      showSuggestions();
+    });
+  }
+  $(".suggestions").hidden = false;
+  showSuggestions();
+  tags.addEventListener("input", showSuggestions);
   image.addEventListener("change", showOwn);
   codeUrl.addEventListener("change", checkCode);
   url.addEventListener("change", read);

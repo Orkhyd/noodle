@@ -15,6 +15,7 @@ import { type Actions, createMcp } from "./mcp.ts";
 import { imageType, type MediaInfo } from "./media.ts";
 import { createOAuth, isApp } from "./oauth.ts";
 import { type Message, type Push, readDevice } from "./push.ts";
+import { countTags, readTags } from "./tags.ts";
 import { aiPage, consentPage, decisionPage, type FieldErrors, gallery, layout, messagePage, peoplePage, projectForm, type Session, signInPage, slidesOf, versionForm, versionLabel } from "./views.ts";
 
 export type Config = {
@@ -48,7 +49,7 @@ const NOTICES: Record<string, string> = {
   version: "Nouvelle version annoncée.",
 };
 
-const EMPTY: ProjectInput = { url: "", title: "", description: "", madeWith: "", partners: "", codeUrl: "" };
+const EMPTY: ProjectInput = { url: "", title: "", description: "", madeWith: "", partners: "", codeUrl: "", tags: [] };
 
 function sameText(given: string, expected: string): boolean {
   const [a, b] = [Buffer.from(given), Buffer.from(expected)];
@@ -178,8 +179,11 @@ export function createApp(options: {
 
   const alreadyThere = (project: Project) => `Déjà ajouté : « ${project.title} », par ${project.author}.`;
 
+  const usedTags = () => countTags(store.projects().map(({ tags }) => tags)).map(([tag]) => tag);
+
   /** Validates the form; `self` is the project being edited, if any. */
   function checkProject(input: Partial<Record<keyof ProjectInput, unknown>>, self?: Project): { values: ProjectInput; errors: FieldErrors } {
+    const { tags, error } = input.tags === undefined && self ? { tags: self.tags } : readTags(input.tags, usedTags());
     const values: ProjectInput = {
       url: text(input.url, 2000),
       title: text(input.title, 80),
@@ -187,8 +191,9 @@ export function createApp(options: {
       madeWith: text(input.madeWith, 40),
       partners: text(input.partners, 120),
       codeUrl: text(input.codeUrl, 2000),
+      tags,
     };
-    const errors: FieldErrors = {};
+    const errors: FieldErrors = error ? { tags: error } : {};
     const link = parseLink(values.url);
     if (link.ok) {
       values.url = link.url;
@@ -525,14 +530,14 @@ export function createApp(options: {
 
   app.get("/ajouter", (c) => {
     if (!c.get("session")) return c.redirect("/connexion?suite=/ajouter");
-    return page(c, "Ajouter un projet", projectForm({ values: EMPTY, errors: {} }));
+    return page(c, "Ajouter un projet", projectForm({ values: EMPTY, errors: {}, usedTags: usedTags() }));
   });
 
   app.post("/ajouter", async (c) => {
     const session = c.get("session");
     if (!session) return c.redirect("/connexion?suite=/ajouter", 303);
     const { values, errors, image } = await readForm(c);
-    if (Object.keys(errors).length) return page(c, "Ajouter un projet", projectForm({ values, errors }), 400);
+    if (Object.keys(errors).length) return page(c, "Ajouter un projet", projectForm({ values, errors, usedTags: usedTags() }), 400);
     const id = actions.add(values, session.id);
     await keepImage(id, image);
     return c.redirect(`/?fait=ajoute#projet-${id}`, 303);
@@ -596,7 +601,7 @@ export function createApp(options: {
   app.get("/projet/:id{[0-9]+}/modifier", (c) => {
     const project = owned(c);
     if (!project) return notFound(c);
-    return page(c, `Modifier ${project.title}`, projectForm({ values: project, errors: {}, project }));
+    return page(c, `Modifier ${project.title}`, projectForm({ values: project, errors: {}, project, usedTags: usedTags() }));
   });
 
   app.post("/projet/:id{[0-9]+}/modifier", async (c) => {
@@ -604,7 +609,7 @@ export function createApp(options: {
     if (!project) return notFound(c);
     const { values, errors, image } = await readForm(c, project);
     if (Object.keys(errors).length) {
-      return page(c, `Modifier ${project.title}`, projectForm({ values, errors, project }), 400);
+      return page(c, `Modifier ${project.title}`, projectForm({ values, errors, project, usedTags: usedTags() }), 400);
     }
     actions.change(project, values);
     await keepImage(project.id, image);

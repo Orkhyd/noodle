@@ -1,8 +1,9 @@
 import { html, raw } from "hono/html";
 import { periodOf, shortDate, since } from "./dates.ts";
 import type { Connection, Member, Project, ProjectInput, Version, VersionInput } from "./db.ts";
-import { domainOf, kindOf, type Kind } from "./links.ts";
+import { domainOf, kindOf } from "./links.ts";
 import { isApp, isLocal } from "./oauth.ts";
+import { countTags, SUGGESTED, tagsOf } from "./tags.ts";
 
 type Markup = ReturnType<typeof html>;
 export type Session = Pick<Member, "id" | "name"> & { admin: boolean };
@@ -10,12 +11,8 @@ export type Viewer = { person: Member | null; session: Session | null; waiting: 
 export type Site = { name: string; className: string };
 export type FieldErrors = Partial<Record<keyof ProjectInput | "image", string>>;
 
-const KINDS: Record<Kind, { one: string; many: string }> = {
-  site: { one: "Site", many: "Sites" },
-  game: { one: "Jeu", many: "Jeux" },
-  artifact: { one: "Artefact Claude", many: "Artefacts Claude" },
-  code: { one: "Dépôt de code", many: "Dépôts de code" },
-};
+const SHOWN_TAGS = 12;
+const PROPOSED_TAGS = 16;
 
 const TOOLS = ["Claude Code", "Claude", "Cursor", "Lovable", "v0", "Bolt", "Replit", "Codex", "Windsurf", "GitHub Copilot"];
 
@@ -98,13 +95,15 @@ function card(project: Project, now: number, options: { sticker: string; version
   const [latest, ...older] = options.versions;
   const kind = kindOf(project.url);
   const bare = !pictureOf(project) && !isPending(project);
-  const words = [project.title, project.description, project.author, project.partners, project.madeWith, domainOf(project.url)];
-  return html`<li class="card" id="projet-${project.id}" data-kind="${kind}" data-words="${words.join(" ")}" data-media="${JSON.stringify(slidesOf(project))}" ${project.ownImageAt ? "data-own" : ""}>
+  const tags = tagsOf(project);
+  const words = [project.title, ...tags, project.description, project.author, project.partners, project.madeWith, domainOf(project.url)];
+  return html`<li class="card" id="projet-${project.id}" data-kind="${kind}" data-tags="${JSON.stringify(tags)}" data-words="${words.join(" ")}" data-media="${JSON.stringify(slidesOf(project))}" ${project.ownImageAt ? "data-own" : ""}>
     ${shot(project)}
     ${options.sticker ? html`<span class="sticker">${options.sticker}</span>` : ""}
     <h3><a class="visit" href="${project.url}" target="_blank" rel="noopener">${project.title}</a></h3>
     <p class="domain">${domainOf(project.url)}</p>
     ${project.description ? html`<p class="description">${project.description}</p>` : ""}
+    ${tags.length ? html`<p class="tags">${tags.map((tag) => html`<a href="/?tag=${encodeURIComponent(tag)}" data-tag="${tag}">${tag}</a>`)}</p>` : ""}
     <p class="meta">
       <a href="/?q=${encodeURIComponent(project.author)}" data-search="${project.author}">${project.author}</a>${
         project.partners ? html` avec ${project.partners}` : ""
@@ -175,8 +174,7 @@ export function gallery(options: {
     groups.set(period, [...(groups.get(period) ?? []), project]);
   }
 
-  const counts = new Map<Kind, number>();
-  for (const project of projects) counts.set(kindOf(project.url), (counts.get(kindOf(project.url)) ?? 0) + 1);
+  const tags = countTags(projects.map(tagsOf));
 
   return html`
     ${notice ? html`<p class="notice" role="status">${notice}</p>` : ""}
@@ -189,12 +187,10 @@ export function gallery(options: {
     <div class="filters" hidden>
       <input type="search" id="search" placeholder="Chercher un projet, un prénom, un outil" aria-label="Chercher un projet, un prénom, un outil" autocomplete="off">
       ${
-        counts.size > 1
-          ? html`<div class="kinds" role="group" aria-label="Type de projet">
-              <button type="button" data-kind-filter="" aria-pressed="true">Tout</button>
-              ${(["site", "game", "artifact", "code"] as const)
-                .filter((kind) => counts.has(kind))
-                .map((kind) => html`<button type="button" data-kind-filter="${kind}" aria-pressed="false">${KINDS[kind].many} <span>${counts.get(kind)}</span></button>`)}
+        tags.length
+          ? html`<div class="tag-filters" role="group" aria-label="Filtrer par tag">
+              <button type="button" data-tag-filter="" aria-pressed="true">Tout</button>
+              ${tags.map(([tag, count], index) => html`<button type="button" data-tag-filter="${tag}" aria-pressed="false"${index < SHOWN_TAGS ? "" : raw(" data-rare hidden")}>${tag} <span>${count}</span></button>`)}
             </div>`
           : ""
       }
@@ -296,6 +292,7 @@ export function aiPage(options: { siteName: string; address: string; connections
     <h2>Ce que tu peux lui dire</h2>
     <ul class="steps">
       <li>«\u00a0Ajoute ce projet sur ${siteName}.\u00a0»</li>
+      <li>«\u00a0Ajoute des tags à mes projets sur ${siteName}.\u00a0»</li>
       <li>«\u00a0Mets à jour la description de mon jeu sur ${siteName}.\u00a0»</li>
       <li>«\u00a0Annonce la version 2 sur ${siteName}, avec ce qu'on vient de changer.\u00a0»</li>
     </ul>
@@ -362,11 +359,13 @@ function field(name: string, label: string, value: string, error: string | undef
 export function projectForm(options: {
   values: ProjectInput;
   errors: FieldErrors;
+  usedTags: string[];
   /** Set when editing. */
   project?: Project;
 }): Markup {
-  const { values, errors, project } = options;
-  const input = (name: keyof ProjectInput, label: string, config: FieldOptions) => field(name, label, values[name], errors[name], config);
+  const { values, errors, usedTags, project } = options;
+  const proposed = [...new Set([...SUGGESTED, ...usedTags])].slice(0, PROPOSED_TAGS);
+  const input = (name: Exclude<keyof ProjectInput, "tags">, label: string, config: FieldOptions) => field(name, label, values[name], errors[name], config);
 
   const sample = project ?? { id: 0, title: values.title || "Ton projet", shotAt: null, shotPending: 0, ownImageAt: null };
 
@@ -391,6 +390,12 @@ export function projectForm(options: {
           optional: true,
           attributes: 'maxlength="240" rows="3"',
         })}
+        ${field("tags", "Tags", values.tags.join(", "), errors.tags, {
+          optional: true,
+          attributes: 'autocomplete="off" autocapitalize="none" placeholder="jeu, quiz"',
+          hint: "Ce que c'est, pour que les autres le trouvent. Cinq au plus, séparés par des virgules.",
+        })}
+        <div class="suggestions" role="group" aria-label="Tags proposés" hidden>${proposed.map((tag) => html`<button type="button" data-suggest="${tag}" aria-pressed="false">${tag}</button>`)}</div>
         ${field("image", "Image", "", errors.image, {
           optional: true,
           attributes: `type="file" accept="image/png,image/jpeg,image/webp" ${project?.ownImageAt ? "data-own" : ""}`,

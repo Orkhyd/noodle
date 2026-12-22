@@ -42,11 +42,11 @@ test("projects added before Google sign-in go to the admin", () => {
 
   openStore(path).close();
   const store = openStore(path);
-  assert.deepEqual(store.projects().map(({ id, author }) => [id, author]), [[8, "Marie"], [7, "Marie"]]);
+  assert.deepEqual(store.projects().map(({ id, author, tags, ownImageAt }) => [id, author, tags, ownImageAt]), [[8, "Marie", [], null], [7, "Marie", [], null]]);
   const tom = store.signIn({ googleId: "t", email: "t@exemple.fr", name: "Tom", familyName: "" }, false, 9);
   assert.deepEqual([tom.id, tom.status], [2, "waiting"]);
   const admin = store.signIn({ googleId: "m", email: "m@exemple.fr", name: "Marie-Lou", familyName: "Roy" }, true, 9);
   assert.deepEqual([admin.id, admin.name, admin.fullName, admin.status], [1, "Marie", "Marie-Lou Roy", "accepted"]);
-  assert.throws(() => store.add({ url: "c.fr", title: "C", description: "", madeWith: "", partners: "", codeUrl: "" }, 99, 9), /FOREIGN KEY/);
+  assert.throws(() => store.add({ url: "c.fr", title: "C", description: "", madeWith: "", partners: "", codeUrl: "", tags: [] }, 99, 9), /FOREIGN KEY/);
   store.close();
 });
