@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Identity } from "./google.ts";
 import type { MediaInfo } from "./media.ts";
+import { displayNames } from "./names.ts";
 
 export type Status = "waiting" | "accepted" | "refused";
 export type Member = { id: number; name: string; fullName: string; email: string; status: Status; googleId: string | null; createdAt: number };
@@ -20,6 +21,7 @@ export type Project = {
   /** When the current preview was taken; null while there is none. */
   shotAt: number | null;
   shotPending: number;
+  ownImageAt: number | null;
   media: MediaInfo[];
 };
 
@@ -38,9 +40,9 @@ export type Store = ReturnType<typeof openStore>;
 
 const SELECT = `
   SELECT p.id, p.url, p.title, p.description, p.made_with AS madeWith, p.partners, p.code_url AS codeUrl,
-         p.member_id AS memberId, m.name AS author, p.created_at AS createdAt,
-         p.shot_at AS shotAt, p.shot_pending AS shotPending, p.media
-  FROM projects p JOIN members m ON m.id = p.member_id`;
+         p.member_id AS memberId, p.created_at AS createdAt,
+         p.shot_at AS shotAt, p.shot_pending AS shotPending, p.own_image_at AS ownImageAt, p.media
+  FROM projects p`;
 
 const MEMBERS = "SELECT id, name, full_name AS fullName, email, status, google_id AS googleId, created_at AS createdAt FROM members";
 const MEMBER_COLUMNS = `(
@@ -91,7 +93,8 @@ export function openStore(path: string) {
       created_at INTEGER NOT NULL,
       shot_at INTEGER,
       shot_pending INTEGER NOT NULL DEFAULT 1,
-      media TEXT NOT NULL DEFAULT '[]'
+      media TEXT NOT NULL DEFAULT '[]',
+      own_image_at INTEGER
     );
     CREATE TABLE IF NOT EXISTS versions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -133,9 +136,22 @@ export function openStore(path: string) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name = 'media'").get()) {
     db.exec("ALTER TABLE projects ADD COLUMN media TEXT NOT NULL DEFAULT '[]'");
   }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name = 'own_image_at'").get()) {
+    db.exec("ALTER TABLE projects ADD COLUMN own_image_at INTEGER");
+  }
 
-  const read = (where: string, ...values: (string | number)[]) =>
-    db.prepare(`${SELECT} ${where}`).all(...values).map((row) => ({ ...row, media: JSON.parse(String(row.media)) })) as unknown as Project[];
+  function shownNames(): Map<number, string> {
+    const everybody = db.prepare(`${MEMBERS} ORDER BY id`).all() as unknown as Member[];
+    const authors = new Set(db.prepare("SELECT DISTINCT member_id AS id FROM projects").all().map(({ id }) => Number(id)));
+    const seenByTheClass = everybody.filter(({ id, status }) => status === "accepted" || authors.has(id));
+    return new Map([...displayNames(everybody), ...displayNames(seenByTheClass)]);
+  }
+
+  function read(where: string, ...values: (string | number)[]): Project[] {
+    const names = shownNames();
+    const rows = db.prepare(`${SELECT} ${where}`).all(...values);
+    return rows.map((row) => ({ ...row, author: names.get(Number(row.memberId)), media: JSON.parse(String(row.media)) })) as unknown as Project[];
+  }
 
   const readVersions = (where: string, ...values: number[]) =>
     db.prepare(`${VERSIONS} ${where}`).all(...values) as unknown as Version[];
@@ -151,18 +167,10 @@ export function openStore(path: string) {
   const forgetIdleDevices = () =>
     db.exec("DELETE FROM devices WHERE id NOT IN (SELECT device_id FROM follows UNION SELECT device_id FROM request_alerts)");
 
-  const readMembers = (where: string, ...values: (string | number)[]) =>
-    db.prepare(`${MEMBERS} ${where}`).all(...values) as unknown as Member[];
-
-  const fold = (name: string) => name.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-
-  function freeName({ name, familyName }: Identity): string {
-    const taken = new Set(readMembers("").map((member) => fold(member.name)));
-    const free = (candidate: string) => !taken.has(fold(candidate));
-    if (free(name)) return name;
-    const withInitial = `${name} ${familyName.charAt(0)}.`;
-    if (familyName && free(withInitial)) return withInitial;
-    for (let number = 2; ; number++) if (free(`${name} ${number}`)) return `${name} ${number}`;
+  function readMembers(where: string, ...values: (string | number)[]): Member[] {
+    const names = shownNames();
+    const rows = db.prepare(`${MEMBERS} ${where}`).all(...values) as unknown as Member[];
+    return rows.map((member) => ({ ...member, name: names.get(member.id) ?? member.name }));
   }
 
   function addDevice({ endpoint, p256dh, auth }: Device, now: number): boolean {
@@ -196,7 +204,7 @@ export function openStore(path: string) {
       } else {
         db.prepare("INSERT INTO members (google_id, name, full_name, email, status, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
           person.googleId,
-          freeName(person),
+          person.name,
           fullName,
           person.email,
           admin ? "accepted" : "waiting",
@@ -232,6 +240,9 @@ export function openStore(path: string) {
       db.prepare(
         "UPDATE projects SET url = ?, title = ?, description = ?, made_with = ?, partners = ?, code_url = ? WHERE id = ?",
       ).run(input.url, input.title, input.description, input.madeWith, input.partners, input.codeUrl, id);
+    },
+    setOwnImage(id: number, at: number | null) {
+      db.prepare("UPDATE projects SET own_image_at = ? WHERE id = ?").run(at, id);
     },
     remove(id: number) {
       db.prepare("DELETE FROM projects WHERE id = ?").run(id);

@@ -37,6 +37,7 @@ function setup() {
     store,
     visit: async () => web.reply,
     opens: async () => (await web.reply) !== null,
+    convert: async (image: Buffer) => (image.includes("casse") ? null : Buffer.from(`converti ${image.subarray(8)}`)),
     signIn: pretendGoogle,
     push: async ({ endpoint }: Device, message: Message) => {
       const answer = phone.answers.shift() ?? "sent";
@@ -53,10 +54,10 @@ function setup() {
   /** A visitor with their own cookies. */
   const visitor = () => {
     const jar = new Map<string, string>();
-    const send = async (path: string, form?: Record<string, string>, headers: Record<string, string> = {}) => {
+    const send = async (path: string, form?: Record<string, string | File>, headers: Record<string, string> = {}) => {
       const reply = await app.request(path, {
         method: form ? "POST" : "GET",
-        body: form ? new URLSearchParams(form) : undefined,
+        body: form ? bodyOf(form) : undefined,
         headers: { host: "localhost", cookie: [...jar].map(([key, value]) => `${key}=${value}`).join("; "), ...headers },
       });
       for (const line of reply.headers.getSetCookie()) {
@@ -80,6 +81,15 @@ function setup() {
   };
   return { store, clock, web, phone, visitor, shotsDir, stop, restart: () => createApp(options).resume() };
 }
+
+const bodyOf = (form: Record<string, string | File>) => {
+  const files = Object.values(form).some((value) => value instanceof File);
+  const body = files ? new FormData() : new URLSearchParams();
+  for (const [name, value] of Object.entries(form)) body.append(name, value as string);
+  return body;
+};
+const PNG = "\x89PNG\r\n\x1a\n";
+const picture = (content: string, start = PNG) => new File([Buffer.from(start + content, "latin1")], "capture.png", { type: "image/png" });
 
 const settle = () => new Promise((done) => setTimeout(done, 30));
 
@@ -153,6 +163,67 @@ test("the pictures and the video of a game are kept with it, replaced with it an
   assert.deepEqual(readdirSync(shotsDir).filter((name) => name.startsWith("1")).sort(), ["1-0.jpg", "1.jpg"]);
   await zoe.send("/projet/1/retirer", {});
   assert.deepEqual(readdirSync(shotsDir).sort(), ["2-0.jpg", "2-1.gif", "2.jpg"]);
+});
+
+test("a project can come with its own picture, which stays until its author takes it away", async () => {
+  const { visitor, store, web, shotsDir } = setup();
+  const [zoe, tom] = [visitor(), visitor()];
+  await zoe.join("Zoé");
+  await tom.join("Tom");
+  web.reply = null;
+  assert.equal((await zoe.send("/ajouter", { url: "chromewebstore.google.com/detail/a", title: "Extension" })).location, "/?fait=ajoute#projet-1");
+  await settle();
+  assert.match((await zoe.send("/")).body, /href="\/projet\/1\/modifier#image">Ajouter une image/);
+  assert.doesNotMatch((await tom.send("/")).body, /Ajouter une image/);
+
+  const values = { url: "chromewebstore.google.com/detail/a", title: "Extension" };
+  assert.equal((await zoe.send("/projet/1/modifier", { ...values, image: picture("un") })).status, 303);
+  const at = store.project(1)?.ownImageAt;
+  const home = (await visitor().send("/")).body;
+  assert.ok(home.includes(`src="/apercus/1/image?v=${at}"`) && home.includes("data-own"));
+  assert.doesNotMatch((await zoe.send("/")).body, /Ajouter une image/);
+  assert.equal((await visitor().send("/apercus/1/image")).body, "converti un");
+
+  web.reply = { title: "", description: "", image: Buffer.from("site"), media: [] };
+  await zoe.send("/projet/1/version", { name: "2", changes: "Mieux" });
+  await zoe.send("/projet/1/modifier", { ...values, title: "Mon extension", image: new File([], "") });
+  await settle();
+  assert.equal(store.project(1)?.title, "Mon extension");
+  assert.equal((await visitor().send("/apercus/1/image")).body, "converti un", "neither a version nor an edit replaces it");
+
+  assert.equal((await tom.send("/projet/1/image/retirer", {})).status, 404);
+  assert.match((await zoe.send("/projet/1/modifier")).body, /Retirer mon image/);
+  assert.equal((await zoe.send("/projet/1/image/retirer", {})).location, "/?fait=image#projet-1");
+  assert.equal((await visitor().send("/apercus/1/image")).status, 404);
+  assert.match((await visitor().send("/")).body, /src="\/apercus\/1\?v=\d+"/, "the automatic preview is back");
+  assert.deepEqual(readdirSync(shotsDir), ["1.jpg"]);
+
+  await zoe.send("/ajouter", { url: "zoe.fr/appli", title: "Appli", image: picture("deux") });
+  await settle();
+  assert.equal((await visitor().send("/apercus/2/image")).body, "converti deux");
+  await zoe.send("/projet/2/retirer", {});
+  assert.deepEqual(readdirSync(shotsDir), ["1.jpg"]);
+});
+
+test("a picture that cannot be used is explained, and nothing is added", async () => {
+  const { visitor, store } = setup();
+  const zoe = visitor();
+  await zoe.join("Zoé");
+  const add = (image: File, title = "Appli") => zoe.send("/ajouter", { url: "zoe.fr", title, image });
+  for (const [image, reason] of [
+    [picture("<svg onload=alert(1)>", ""), /Choisis une image PNG, JPEG ou WebP/],
+    [picture("casse"), /n&#39;a pas pu être lue|n'a pas pu être lue/],
+    [picture("x".repeat(8 * 1024 * 1024)), /dépasse 8\sMo/],
+  ] as const) {
+    const reply = await add(image);
+    assert.equal(reply.status, 400);
+    assert.match(reply.body, reason);
+    assert.match(reply.body, /value="Appli"/);
+  }
+  assert.match((await add(picture("un"), "")).body, /Choisis ton image à nouveau/);
+  assert.equal((await add(picture("x".repeat(10 * 1024 * 1024)))).status, 413);
+  assert.equal((await visitor().send("/ajouter", { url: "a.fr", title: "A", image: picture("x".repeat(100_000)) })).status, 413, "only accepted people may send pictures");
+  assert.equal(store.projects().length, 0);
 });
 
 test("a site that cannot be captured is listed anyway", async () => {
@@ -232,7 +303,32 @@ test("the same Google account is the same person everywhere; the same first name
   assert.equal((await namesake.send("/projet/1/retirer", {})).status, 404);
   assert.equal((await namesake.send("/projet/1/version", { name: "9", changes: "Faux" })).status, 404);
   await visitor().join("Zoé|Dupont|encore@exemple.fr");
-  assert.deepEqual(store.members().map(({ name }) => name).reverse(), ["Zoé", "zoe D.", "Zoé 2"]);
+  assert.deepEqual(store.members().map(({ name }) => name).reverse(), ["Zoé M.", "zoe Dur.", "Zoé Dup."]);
+});
+
+test("two people with the same first name are told apart everywhere, but only once both are accepted", async () => {
+  const { visitor, store } = setup();
+  const [zoe, namesake, admin] = [visitor(), visitor(), visitor()];
+  await admin.signIn(`Prof||${ADMIN}`);
+  await zoe.join("Zoé|Martin|zoe@exemple.fr");
+  await zoe.send("/ajouter", { url: "a.fr", title: "A" });
+  await namesake.signIn("Zoé|Durand|autre@exemple.fr");
+  assert.equal(store.project(1)?.author, "Zoé", "a request changes nothing for the class");
+  assert.match((await admin.send("/personnes")).body, /<strong>Zoé Durand<\/strong> <span>affiché «\u00a0Zoé D\.\u00a0»/);
+
+  await admin.send("/personnes/3/accepter", {});
+  await namesake.send("/ajouter", { url: "b.fr", title: "B" });
+  assert.deepEqual(store.projects().map(({ author }) => author).sort(), ["Zoé D.", "Zoé M."]);
+  const home = (await zoe.send("/")).body;
+  assert.match(home, /<span>Zoé M\.<\/span>/);
+  assert.match(home, /data-search="Zoé D\."/);
+  assert.doesNotMatch(home, /Martin|Durand/);
+  assert.match((await zoe.send("/ajouter", { url: "b.fr", title: "C" })).body, /Déjà ajouté : « B », par Zoé D\./);
+
+  await admin.send("/personnes/3/refuser", {});
+  assert.equal(store.project(1)?.author, "Zoé M.", "the projects of the other one are still there");
+  await admin.send("/projet/2/retirer", {});
+  assert.equal(store.project(1)?.author, "Zoé");
 });
 
 test("the admin accepts, refuses and removes people; nobody else can", async () => {

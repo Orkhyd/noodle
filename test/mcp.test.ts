@@ -25,6 +25,7 @@ function setup() {
       return { title: "", description: "", image: Buffer.from("jpeg"), media: [] };
     },
     opens: async () => web.codeOpens,
+    convert: async () => null,
     signIn: { address: ({ state }) => `https://google.test/?state=${state}`, identify: async ({ code }) => ({ googleId: code, email: `${code}@exemple.fr`, name: code, familyName: "" }) },
     push: async () => "sent",
     pushKey: "key",
@@ -250,6 +251,9 @@ test("an AI adds a project, updates it, announces a version and removes it", asy
   await zoe.call("remove_version", { id: 1, version_id: listed.versions[0].id });
   assert.equal(store.versions().length, 0);
   assert.equal((await zoe.call("refresh_preview", { id: 1 })).failed, false);
+  store.setOwnImage(1, 5);
+  assert.match((await zoe.call("list_my_projects")).text, /"preview": "a picture chosen by the person"/);
+  assert.deepEqual(await zoe.call("refresh_preview", { id: 1 }), { failed: true, text: `This project shows a picture that the person chose. They can change it or take it away on ${SITE}/projet/1/modifier` });
   assert.equal((await zoe.call("remove_project", { id: 1 })).failed, false);
   assert.equal(store.projects().length, 0);
 });

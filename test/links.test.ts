@@ -1,12 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { kindOf, parseLink } from "../src/links.ts";
-import { chooseMedia, videoOf } from "../src/media.ts";
+import { chooseMedia, imageType, videoOf } from "../src/media.ts";
 
 const url = (input: string) => {
   const link = parseLink(input);
   return link.ok ? link.url : null;
 };
+
+test("a picture is known by its content, not by its name", () => {
+  const type = (start: string) => imageType(Buffer.from(start, "latin1"));
+  assert.equal(type("\x89PNG\r\n\x1a\n..."), "image/png");
+  assert.equal(type("\xff\xd8\xff\xe0..."), "image/jpeg");
+  assert.equal(type("RIFF\x10\x00\x00\x00WEBPVP8 "), "image/webp");
+  for (const other of ["", "<svg xmlns='http://www.w3.org/2000/svg'>", "<!doctype html>", "GIF89a", "RIFF\x10\x00\x00\x00WAVE"]) assert.equal(type(other), null, other);
+});
 
 test("the same project pasted in different ways gives the same link", () => {
   for (const input of ["mon-projet.vercel.app", " https://Mon-Projet.vercel.app/ ", "https://mon-projet.vercel.app/?utm_source=teams"]) {

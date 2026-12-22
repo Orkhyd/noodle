@@ -86,7 +86,8 @@ function start() {
     const site = { href: link.href, target: "_blank", rel: "noopener" };
 
     const media = JSON.parse(card.dataset.media);
-    const screen = make("div", image || media.length ? "screen" : "screen bare");
+    const own = "own" in card.dataset;
+    const screen = make("div", own ? "screen own" : image || media.length ? "screen" : "screen bare");
     const picture = make("a", "picture", { ...site, tabIndex: -1 });
     if (image) {
       picture.append(make("img", "", { src: image.src, alt: `Aperçu de ${link.textContent}` }));
@@ -103,7 +104,8 @@ function start() {
     }
     const scroller = media.length ? carousel(media, link.textContent) : make("div", "scroller");
     if (!media.length) scroller.append(picture);
-    screen.append(make("p", "address", { textContent: card.querySelector(".domain").textContent }), scroller);
+    if (own) screen.append(picture);
+    else screen.append(make("p", "address", { textContent: card.querySelector(".domain").textContent }), scroller);
     stage.querySelector(".screen")?.remove();
     stage.append(screen);
 

@@ -7,7 +7,8 @@ hosted wherever they are; Noodle keeps the link, a short description and a pictu
 - **Adding needs an accepted account.** People sign in with Google. The first time, they wait until the admin
   accepts them on the "Personnes" page, and the admin can remove their access there at any time. Both sides can
   ask for a notification: the admin for new requests, the person waiting for the answer. The site shows first
-  names only; full names and addresses are for the admin.
+  names only, with up to three letters of the family name when two people share one (`src/names.ts`); full names
+  and addresses are for the admin.
 - **The code can come with the demo.** A project has a field for its repository, shown as "Voir le code". The
   form warns when the repository cannot be opened by everyone.
 - **An AI can do it.** Each person can connect their own (Claude, Claude Code, ChatGPT, Cursor…) from the "Mon IA"
@@ -97,3 +98,7 @@ and the picture of the trailer. The trailer itself stays on YouTube or Vimeo, an
 
 Some sites turn automated browsers away. claude.ai does, so artifacts show their title on a coloured
 card instead of a picture.
+
+People can also send their own picture, for a browser extension or a mobile app for example. Chromium redraws it as a
+JPEG of at most 1280 by 1600, which also drops what a photo may hide, such as where it was taken. It is shown instead of
+the automatic preview, which is still taken: it comes back when the person takes their picture away.

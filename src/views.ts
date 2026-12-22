@@ -8,7 +8,7 @@ type Markup = ReturnType<typeof html>;
 export type Session = Pick<Member, "id" | "name"> & { admin: boolean };
 export type Viewer = { person: Member | null; session: Session | null; waiting: number };
 export type Site = { name: string; className: string };
-export type FieldErrors = Partial<Record<keyof ProjectInput, string>>;
+export type FieldErrors = Partial<Record<keyof ProjectInput | "image", string>>;
 
 const KINDS: Record<Kind, { one: string; many: string }> = {
   site: { one: "Site", many: "Sites" },
@@ -42,6 +42,8 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; body:
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#121214">
   <title>${page.title ? `${page.title} · ${site.name}` : site.name}</title>
   <link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon-192.png?v=2">
@@ -66,15 +68,26 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; body:
 </html>`;
 }
 
-function shot(project: { id: number; title: string; shotAt: number | null; shotPending: number }): Markup {
-  return html`<div class="shot tint-${project.id % 5}" ${project.shotPending ? raw(`data-pending="${project.id}"`) : ""}>
+type Pictured = Pick<Project, "id" | "title" | "shotAt" | "shotPending" | "ownImageAt">;
+
+const isPending = (project: Pictured) => !project.ownImageAt && project.shotPending;
+
+function pictureOf({ id, shotAt, ownImageAt }: Pictured): string {
+  if (ownImageAt) return `/apercus/${id}/image?v=${ownImageAt}`;
+  return shotAt ? `/apercus/${id}?v=${shotAt}` : "";
+}
+
+function shot(project: Pictured): Markup {
+  const picture = pictureOf(project);
+  return html`<div class="shot tint-${project.id % 5}" ${isPending(project) ? raw(`data-pending="${project.id}"`) : ""}>
     <span class="cover" aria-hidden="true">${project.title}</span>
-    ${project.shotPending ? html`<span class="shot-note">Aperçu en cours…</span>` : ""}
-    ${project.shotAt ? html`<img src="/apercus/${project.id}?v=${project.shotAt}" alt="" loading="lazy" decoding="async">` : ""}
+    ${isPending(project) ? html`<span class="shot-note">Aperçu en cours…</span>` : ""}
+    ${picture ? html`<img src="${picture}" alt="" loading="lazy" decoding="async">` : ""}
   </div>`;
 }
 
-export const slidesOf = (project: Project) => project.media.map(({ video }, index) => ({ src: `/apercus/${project.id}/${index}?v=${project.shotAt}`, video }));
+export const slidesOf = (project: Project) =>
+  project.ownImageAt ? [] : project.media.map(({ video }, index) => ({ src: `/apercus/${project.id}/${index}?v=${project.shotAt}`, video }));
 
 function versionLine(version: Version, now: number): Markup {
   return html`<p><strong>${versionLabel(version.name)}</strong>, <time datetime="${new Date(version.createdAt).toISOString()}">${shortDate(version.createdAt, now)}</time></p>
@@ -84,8 +97,9 @@ function versionLine(version: Version, now: number): Markup {
 function card(project: Project, now: number, options: { sticker: string; versions: Version[]; canEdit: boolean; mine: boolean }): Markup {
   const [latest, ...older] = options.versions;
   const kind = kindOf(project.url);
+  const bare = !pictureOf(project) && !isPending(project);
   const words = [project.title, project.description, project.author, project.partners, project.madeWith, domainOf(project.url)];
-  return html`<li class="card" id="projet-${project.id}" data-kind="${kind}" data-words="${words.join(" ")}" data-media="${JSON.stringify(slidesOf(project))}">
+  return html`<li class="card" id="projet-${project.id}" data-kind="${kind}" data-words="${words.join(" ")}" data-media="${JSON.stringify(slidesOf(project))}" ${project.ownImageAt ? "data-own" : ""}>
     ${shot(project)}
     ${options.sticker ? html`<span class="sticker">${options.sticker}</span>` : ""}
     <h3><a class="visit" href="${project.url}" target="_blank" rel="noopener">${project.title}</a></h3>
@@ -102,6 +116,7 @@ function card(project: Project, now: number, options: { sticker: string; version
             ${project.madeWith ? html`<a href="/?q=${encodeURIComponent(project.madeWith)}" data-search="${project.madeWith}">${project.madeWith}</a>` : ""}
             ${project.codeUrl ? html`<a class="code" href="${project.codeUrl}" target="_blank" rel="noopener">Voir le code</a>` : ""}
             ${options.mine && !project.codeUrl && kind !== "code" ? html`<a href="/projet/${project.id}/modifier#codeUrl">Ajouter le dépôt</a>` : ""}
+            ${options.mine && bare ? html`<a href="/projet/${project.id}/modifier#image">Ajouter une image</a>` : ""}
             ${
               options.canEdit
                 ? html`<a href="/projet/${project.id}/version">Annoncer une version</a>
@@ -212,7 +227,7 @@ export function signInPage(options: { next: string; adminName: string; error?: s
     ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
     <a class="google" href="/connexion/google?suite=${encodeURIComponent(next)}"><img src="/google.svg" alt="" width="20" height="20">Continuer avec Google</a>
     <p class="hint">La première fois, ${adminName || "l'admin du site"} doit accepter ta demande.</p>
-    <p class="hint">Ton prénom s'affiche à côté de tes projets. Ton nom et ton adresse e-mail ne sont visibles que par l'admin.</p>
+    <p class="hint">Ton prénom s'affiche à côté de tes projets, avec le début de ton nom si quelqu'un d'autre a le même. Ton nom complet et ton adresse e-mail ne sont visibles que par l'admin.</p>
   </section>`;
 }
 
@@ -353,16 +368,16 @@ export function projectForm(options: {
   const { values, errors, project } = options;
   const input = (name: keyof ProjectInput, label: string, config: FieldOptions) => field(name, label, values[name], errors[name], config);
 
-  const sample = project ?? { id: 0, title: values.title || "Ton projet", shotAt: null, shotPending: 0 };
+  const sample = project ?? { id: 0, title: values.title || "Ton projet", shotAt: null, shotPending: 0, ownImageAt: null };
 
   return html`<section class="editor">
     <div>
       <h1>${project ? `Modifier ${project.title}` : "Ajouter un projet"}</h1>
       ${project ? "" : html`<p class="shortcut">Ton IA peut le faire à ta place : <a href="/ia">connecte-la</a>, puis demande-lui.</p>`}
-      <form method="post" class="fields" id="project-form" novalidate>
+      <form method="post" enctype="multipart/form-data" class="fields" id="project-form" novalidate>
         ${input("url", "Adresse du projet", {
           attributes: `inputmode="url" autocomplete="off" spellcheck="false" maxlength="2000" required placeholder="https://mon-projet.vercel.app" ${project ? "" : "autofocus"}`,
-          hint: "Un site, un artefact Claude partagé, un dépôt. Le projet reste hébergé où il est.",
+          hint: "Un site, un artefact Claude partagé, un dépôt, la page d'une appli ou d'une extension. Le projet reste hébergé où il est.",
         })}
         ${input("codeUrl", "Dépôt du code", {
           optional: true,
@@ -376,6 +391,11 @@ export function projectForm(options: {
           optional: true,
           attributes: 'maxlength="240" rows="3"',
         })}
+        ${field("image", "Image", "", errors.image, {
+          optional: true,
+          attributes: `type="file" accept="image/png,image/jpeg,image/webp" ${project?.ownImageAt ? "data-own" : ""}`,
+          hint: `${project?.ownImageAt ? "Choisis-en une autre pour remplacer la tienne." : "Elle remplace l'aperçu automatique. Pratique pour une extension ou une appli mobile : mets-en une capture."} PNG, JPEG ou WebP, 8\u00a0Mo au plus.`,
+        })}
         ${input("madeWith", "Fait avec", { optional: true, attributes: 'maxlength="40" list="outils" autocomplete="off"' })}
         <datalist id="outils">${TOOLS.map((tool) => html`<option value="${tool}"></option>`)}</datalist>
         ${input("partners", "Avec qui", {
@@ -388,7 +408,11 @@ export function projectForm(options: {
       ${
         project
           ? html`<div class="danger">
-              <form method="post" action="/projet/${project.id}/apercu"><button class="link">Refaire l'aperçu</button></form>
+              ${
+                project.ownImageAt
+                  ? html`<form method="post" action="/projet/${project.id}/image/retirer"><button class="link">Retirer mon image</button></form>`
+                  : html`<form method="post" action="/projet/${project.id}/apercu"><button class="link">Refaire l'aperçu</button></form>`
+              }
               <details>
                 <summary>Retirer le projet</summary>
                 <p>Le projet disparaît de cette page pour tout le monde. Le site lui-même n'est pas touché.</p>

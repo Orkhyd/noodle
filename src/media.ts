@@ -1,7 +1,16 @@
 export type Media = { image: Buffer; type: "jpg" | "gif"; video: string };
 export type MediaInfo = Pick<Media, "type" | "video">;
 
+export type ImageType = "image/png" | "image/jpeg" | "image/webp";
+
 const MAX_IMAGES = 8;
+
+export function imageType(image: Buffer): ImageType | null {
+  const start = image.toString("latin1", 0, 12);
+  if (start.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
+  if (start.startsWith("\xff\xd8\xff")) return "image/jpeg";
+  return start.startsWith("RIFF") && start.slice(8) === "WEBP" ? "image/webp" : null;
+}
 
 export function videoOf(address: string): string {
   const youtube = /^https:\/\/(?:www\.)?youtube(?:-nocookie)?\.com\/embed\/([\w-]{6,20})(?:[?#]|$)/.exec(address);

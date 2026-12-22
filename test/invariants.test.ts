@@ -57,6 +57,7 @@ test("a new address that changes something is closed to people who may not use i
     store,
     visit: async () => null,
     opens: async () => false,
+    convert: async () => null,
     signIn: { address: ({ state }) => `https://google.test/?state=${state}`, identify: async ({ code }) => ({ googleId: code, email: `${code}@exemple.fr`, name: code, familyName: "" }) },
     push: async () => "sent",
     pushKey: "key",
@@ -118,6 +119,17 @@ test("pages only use what the content security policy lets through", () => {
   ];
   for (const file of ["src/views.ts", ...filesIn("public", ".js"), ...filesIn("public", ".css")]) {
     for (const [pattern, fix] of forbidden) assert.doesNotMatch(read(file), pattern, `${file}: ${fix}`);
+  }
+});
+
+test("the bars of a phone take the colour of the page", () => {
+  const [, light, dark] = /--bg: light-dark\((#\w+), (#\w+)\)/.exec(read("public/style.css")) ?? [];
+  for (const [scheme, colour] of [["light", light], ["dark", dark]]) {
+    const tag = `<meta name="theme-color" media="(prefers-color-scheme: ${scheme})" content="${colour}">`;
+    assert.ok(read("src/views.ts").includes(tag), `src/views.ts: the page needs ${tag}, the same colour as --bg in public/style.css. Without it, the installed site shows a bar of another colour.`);
+  }
+  for (const name of ["theme_color", "background_color"]) {
+    assert.ok(read("src/app.ts").includes(`${name}: "${dark}"`), `src/app.ts: ${name} must be ${dark}. The manifest has one colour for both schemes, and white dazzles in the dark while the site opens.`);
   }
 });
 

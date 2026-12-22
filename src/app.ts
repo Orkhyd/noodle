@@ -7,12 +7,12 @@ import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, getSignedCookie, setCookie, setSignedCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
-import type { Visitor } from "./browser.ts";
+import type { Converter, Visitor } from "./browser.ts";
 import type { Device, Member, Project, ProjectInput, Store, VersionInput } from "./db.ts";
 import { newAttempt, type SignIn } from "./google.ts";
 import { domainOf, parseLink } from "./links.ts";
 import { type Actions, createMcp } from "./mcp.ts";
-import type { MediaInfo } from "./media.ts";
+import { imageType, type MediaInfo } from "./media.ts";
 import { createOAuth, isApp } from "./oauth.ts";
 import { type Message, type Push, readDevice } from "./push.ts";
 import { aiPage, consentPage, decisionPage, type FieldErrors, gallery, layout, messagePage, peoplePage, projectForm, type Session, signInPage, slidesOf, versionForm, versionLabel } from "./views.ts";
@@ -33,6 +33,8 @@ const VISIT_GAP = 30 * 60_000;
 const TEN_MINUTES = 600;
 const MAX_NEXT = 2700;
 const MAX_BODY = 32 * 1024;
+const MAX_IMAGE = 8 * 1024 * 1024;
+const TAKES_IMAGE = /^\/(ajouter|projet\/\d+\/modifier)$/;
 const MAX_WAITING = 200;
 /** Notifications sent at the same time. */
 const PUSH_BATCH = 20;
@@ -42,6 +44,7 @@ const NOTICES: Record<string, string> = {
   modifie: "Projet modifié.",
   retire: "Projet retiré.",
   apercu: "L'aperçu va être refait.",
+  image: "Ton image est retirée.",
   version: "Nouvelle version annoncée.",
 };
 
@@ -56,6 +59,7 @@ export function createApp(options: {
   store: Store;
   visit: Visitor;
   opens: (url: string) => Promise<boolean>;
+  convert: Converter;
   signIn: SignIn;
   push: Push;
   /** Public half of the key that signs the notifications. */
@@ -65,7 +69,7 @@ export function createApp(options: {
   /** Waits before trying again to reach a push service that did not answer. */
   retryAfter?: number[];
 }) {
-  const { store, visit, opens, signIn, push, pushKey, config, now = Date.now, retryAfter = [10_000, 120_000] } = options;
+  const { store, visit, opens, convert, signIn, push, pushKey, config, now = Date.now, retryAfter = [10_000, 120_000] } = options;
   mkdirSync(config.shotsDir, { recursive: true });
 
   const cookieKey = createHmac("sha256", store.secret()).update("google").digest("hex");
@@ -73,6 +77,7 @@ export function createApp(options: {
   const adminMember = () => store.members().find(isAdmin);
   const adminName = () => adminMember()?.name ?? "";
   const shotPath = (id: number) => join(config.shotsDir, `${id}.jpg`);
+  const ownPath = (id: number) => join(config.shotsDir, `${id}-image.jpg`);
   const mediaPath = (id: number, index: number, type: MediaInfo["type"]) => join(config.shotsDir, `${id}-${index}.${type}`);
   async function removePictures(id: number, keep: string[] = []) {
     const names = (await readdir(config.shotsDir)).filter((name) => /^\d+/.exec(name)?.[0] === String(id));
@@ -94,7 +99,7 @@ export function createApp(options: {
     if (result) {
       const files = result.media.map(({ image, type }, index) => ({ path: mediaPath(id, index, type), image }));
       await Promise.all([{ path: shotPath(id), image: result.image }, ...files].map(({ path, image }) => writeFile(path, image)));
-      await removePictures(id, [shotPath(id), ...files.map(({ path }) => path)]);
+      await removePictures(id, [shotPath(id), ownPath(id), ...files.map(({ path }) => path)]);
     }
     if (stopped) return;
     if (!store.project(id)) return removePictures(id);
@@ -254,7 +259,7 @@ export function createApp(options: {
     c.req.header("x-forwarded-proto")?.split(",")[0] === "https" || c.req.url.startsWith("https:");
   const cookieOptions = (c: Context) =>
     ({ path: "/", httpOnly: true, sameSite: "Lax", secure: isHttps(c), maxAge: YEAR }) as const;
-  const page = (c: Context<Env>, title: string, body: Parameters<typeof layout>[2]["body"], status: 200 | 400 | 404 | 503 = 200) =>
+  const page = (c: Context<Env>, title: string, body: Parameters<typeof layout>[2]["body"], status: 200 | 400 | 404 | 413 | 503 = 200) =>
     c.html(
       layout(
         { name: config.siteName, className: config.className },
@@ -306,8 +311,8 @@ export function createApp(options: {
         lang: "fr",
         start_url: "/",
         display: "standalone",
-        background_color: "#ffffff",
-        theme_color: "#ffffff",
+        background_color: "#121214",
+        theme_color: "#121214",
         icons: [
           { src: "/icon-192.png", sizes: "192x192", type: "image/png" },
           { src: "/icon-512.png", sizes: "512x512", type: "image/png" },
@@ -350,8 +355,6 @@ export function createApp(options: {
     }
     await next();
   });
-  app.use(bodyLimit({ maxSize: MAX_BODY }));
-
   app.use(async (c, next) => {
     const value = await getSignedCookie(c, cookieKey, "session");
     const person = (value && store.member(Number(value))) || null;
@@ -360,6 +363,13 @@ export function createApp(options: {
     c.set("session", person && (admin || person.status === "accepted") ? { id: person.id, name: person.name, admin } : null);
     await next();
   });
+
+  const textOnly = bodyLimit({ maxSize: MAX_BODY });
+  const withImage = bodyLimit({
+    maxSize: MAX_IMAGE + MAX_BODY,
+    onError: (c) => page(c, "Image trop lourde", messagePage("Cette image est trop lourde.", "Elle doit faire 8\u00a0Mo au plus. Reviens en arrière pour en choisir une autre."), 413),
+  });
+  app.use((c, next) => (c.get("session") && TAKES_IMAGE.test(c.req.path) ? withImage : textOnly)(c, next));
 
   app.get("/", (c) => {
     const at = now();
@@ -486,7 +496,32 @@ export function createApp(options: {
 
   // --- Adding ------------------------------------------------------------------------------------
 
-  const readForm = async (c: Context, self?: Project) => checkProject((await c.req.parseBody()) as Partial<Record<keyof ProjectInput, unknown>>, self);
+  async function readImage(file: unknown): Promise<{ image?: Buffer; error?: string }> {
+    if (!(file instanceof File) || !file.size) return {};
+    if (file.size > MAX_IMAGE) return { error: "Cette image dépasse 8\u00a0Mo. Choisis-en une plus légère." };
+    const original = Buffer.from(await file.arrayBuffer());
+    const type = imageType(original);
+    if (!type) return { error: "Choisis une image PNG, JPEG ou WebP." };
+    const image = await convert(original, type);
+    return image ? { image } : { error: "Cette image n'a pas pu être lue. Essaie avec une autre." };
+  }
+
+  async function readForm(c: Context, self?: Project): Promise<{ values: ProjectInput; errors: FieldErrors; image?: Buffer }> {
+    const body = await c.req.parseBody();
+    const { values, errors } = checkProject(body as Partial<Record<keyof ProjectInput, unknown>>, self);
+    if (Object.keys(errors).length) {
+      const chosen = body.image instanceof File && body.image.size > 0;
+      return { values, errors: chosen ? { ...errors, image: "Choisis ton image à nouveau." } : errors };
+    }
+    const { image, error } = await readImage(body.image);
+    return { values, errors: error ? { image: error } : {}, image };
+  }
+
+  async function keepImage(id: number, image: Buffer | undefined) {
+    if (!image) return;
+    await writeFile(ownPath(id), image);
+    store.setOwnImage(id, now());
+  }
 
   app.get("/ajouter", (c) => {
     if (!c.get("session")) return c.redirect("/connexion?suite=/ajouter");
@@ -496,9 +531,10 @@ export function createApp(options: {
   app.post("/ajouter", async (c) => {
     const session = c.get("session");
     if (!session) return c.redirect("/connexion?suite=/ajouter", 303);
-    const { values, errors } = await readForm(c);
+    const { values, errors, image } = await readForm(c);
     if (Object.keys(errors).length) return page(c, "Ajouter un projet", projectForm({ values, errors }), 400);
     const id = actions.add(values, session.id);
+    await keepImage(id, image);
     return c.redirect(`/?fait=ajoute#projet-${id}`, 303);
   });
 
@@ -537,6 +573,7 @@ export function createApp(options: {
     });
   }
   app.get("/apercus/:id{[0-9]+}", (c) => sendPicture(c, shotPath(Number(c.req.param("id"))), "image/jpeg"));
+  app.get("/apercus/:id{[0-9]+}/image", (c) => sendPicture(c, ownPath(Number(c.req.param("id"))), "image/jpeg"));
   app.get("/apercus/:id{[0-9]+}/:index{[0-9]+}", (c) => {
     const [id, index] = [Number(c.req.param("id")), Number(c.req.param("index"))];
     const media = store.project(id)?.media[index];
@@ -565,11 +602,12 @@ export function createApp(options: {
   app.post("/projet/:id{[0-9]+}/modifier", async (c) => {
     const project = owned(c);
     if (!project) return notFound(c);
-    const { values, errors } = await readForm(c, project);
+    const { values, errors, image } = await readForm(c, project);
     if (Object.keys(errors).length) {
       return page(c, `Modifier ${project.title}`, projectForm({ values, errors, project }), 400);
     }
     actions.change(project, values);
+    await keepImage(project.id, image);
     return c.redirect(`/?fait=modifie#projet-${project.id}`, 303);
   });
 
@@ -578,6 +616,14 @@ export function createApp(options: {
     if (!project) return notFound(c);
     actions.refresh(project);
     return c.redirect(`/?fait=apercu#projet-${project.id}`, 303);
+  });
+
+  app.post("/projet/:id{[0-9]+}/image/retirer", async (c) => {
+    const project = owned(c);
+    if (!project) return notFound(c);
+    store.setOwnImage(project.id, null);
+    await rm(ownPath(project.id), { force: true });
+    return c.redirect(`/?fait=image#projet-${project.id}`, 303);
   });
 
   app.post("/projet/:id{[0-9]+}/retirer", async (c) => {

@@ -22,6 +22,7 @@ You act for the signed-in person and only see and change their own projects.
 Classmates read these texts: write them in French, plainly, unless asked otherwise.
 Call list_my_projects first to find the id of a project, or to see whether it is already there. If it is, update it instead of adding it again.
 Take what you can from the project you are working on (public address, repository, title, what it does) and only ask for what is missing. The address must be public, never localhost.
+Pictures cannot be sent from here. For something a picture of the address does not show well, such as a browser extension or a mobile app, tell the person that they can add their own on the edit page of the project.
 update_project corrects the listing and tells nobody. announce_version sends a notification to everybody who follows the project: keep it for big news, and only call it when the person wants to announce something.`;
 
 const text = (max: number) => z.string().trim().max(max);
@@ -51,18 +52,20 @@ const inputOf = (fields: Fields, before?: Project): ProjectInput => ({
 
 export function createMcp({ actions, siteName, siteUrl }: { actions: Actions; siteName: string; siteUrl: string }) {
   const pageOf = (projectId: number) => `${siteUrl}/#projet-${projectId}`;
+  const editPageOf = (projectId: number) => `${siteUrl}/projet/${projectId}/modifier`;
 
   function describe({ project, versions }: { project: Project; versions: Version[] }) {
     return {
       id: project.id,
       page: pageOf(project.id),
+      edit_page: editPageOf(project.id),
       url: project.url,
       title: project.title,
       description: project.description,
       made_with: project.madeWith,
       partners: project.partners,
       code_url: project.codeUrl,
-      preview: project.shotPending ? "being taken" : project.shotAt ? "ready" : "none, the site could not be captured",
+      preview: project.ownImageAt ? "a picture chosen by the person" : project.shotPending ? "being taken" : project.shotAt ? "ready" : "none, the site could not be captured",
       versions: versions.map((version) => ({ id: version.id, name: version.name, changes: version.changes, announced: new Date(version.createdAt).toISOString() })),
     };
   }
@@ -163,6 +166,7 @@ export function createMcp({ actions, siteName, siteUrl }: { actions: Actions; si
       async ({ id: projectId }) => {
         const project = mine(projectId);
         if (!project) return fail(NOT_YOURS);
+        if (project.ownImageAt) return fail(`This project shows a picture that the person chose. They can change it or take it away on ${editPageOf(project.id)}`);
         actions.refresh(project);
         return say("A new picture is being taken.");
       },

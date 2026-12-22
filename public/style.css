@@ -229,6 +229,9 @@ body:has(.cards) .top { padding: 18px 12px; }
 }
 /* No picture: only as large as its text. */
 .screen.bare { width: auto; min-width: 44%; max-width: 78%; height: auto; aspect-ratio: auto; }
+.screen.own { position: absolute; inset: 6%; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; width: auto; height: auto; max-height: none; aspect-ratio: auto; overflow: visible; background: none; box-shadow: none; }
+.own .picture { display: contents; }
+.own img { width: auto; max-width: 100%; max-height: 100%; border-radius: 12px; box-shadow: 0 1px 2px #0000002e, 0 24px 60px -12px #00000059; }
 
 /* Forms */
 input:not([type="hidden"]), textarea {

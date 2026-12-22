@@ -9,11 +9,13 @@ const search = $("#search");
 if (search) {
   const fold = (text) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
   const cards = $$(".cards .card").map((node) => ({ node, words: fold(node.dataset.words) }));
+  const authors = new Set($$(".cards .meta [data-search]").map((link) => fold(link.dataset.search)));
   const buttons = $$("[data-kind-filter]");
   let kind = "";
 
   const apply = () => {
-    const wanted = fold(search.value).split(/\s+/).filter(Boolean);
+    const typed = fold(search.value).trim();
+    const wanted = authors.has(typed) ? [typed] : typed.split(/\s+/).filter(Boolean);
     let shown = 0;
     for (const { node, words } of cards) {
       const visible = (!kind || node.dataset.kind === kind) && wanted.every((word) => words.includes(word));
@@ -96,7 +98,7 @@ for (const shot of $$("[data-pending]")) {
 
 const form = $("#project-form");
 if (form) {
-  const { url, codeUrl, title, description } = form.elements;
+  const { url, codeUrl, title, description, image } = form.elements;
   const preview = $("#preview");
   const shot = $(".shot", preview);
   const status = $("#preview-status");
@@ -105,6 +107,9 @@ if (form) {
   const suggested = { title: "", description: "" };
   let current = url.value.trim();
   let request;
+  const MAX_IMAGE = 8 * 1024 * 1024;
+  const kept = "own" in image.dataset ? $("img", shot).src : "";
+  const hasOwn = () => image.files.length > 0 || kept !== "";
 
   const render = () => {
     const name = title.value.trim() || "Ton projet";
@@ -145,7 +150,7 @@ if (form) {
     current = value;
     request?.abort();
     showError("");
-    $("img", shot)?.remove();
+    if (!hasOwn()) $("img", shot)?.remove();
     status.textContent = "";
     if (!value) return;
 
@@ -167,17 +172,42 @@ if (form) {
       suggest(title, result.title);
       suggest(description, result.description);
       render();
-      if (result.image) {
+      if (hasOwn()) {
+        status.textContent = "Ta carte montre ton image.";
+      } else if (result.image) {
         showImage(shot, result.image);
         status.textContent = "Voilà ta carte. Tu peux changer le titre et la phrase.";
       } else {
-        status.textContent = "Ce site ne se laisse pas photographier. Ta carte affichera son titre, et le lien marchera normalement.";
+        status.textContent = "Ce site ne se laisse pas photographier. Ajoute une image, sinon ta carte affichera son titre.";
       }
     } catch (error) {
       if (error.name !== "AbortError") status.textContent = "L'aperçu n'a pas pu être chargé. Tu peux quand même ajouter ton projet.";
     }
   };
 
+  const showOwn = async () => {
+    const [file] = image.files;
+    showError("", image);
+    if (file?.size > MAX_IMAGE) {
+      image.value = "";
+      showError("Cette image dépasse 8\u00a0Mo. Choisis-en une plus légère.", image);
+    } else if (file) {
+      const reader = new FileReader();
+      reader.addEventListener("load", () => {
+        if (image.files[0] !== file) return;
+        showImage(shot, reader.result);
+        status.textContent = "Ta carte montre ton image.";
+      });
+      reader.readAsDataURL(file);
+      return;
+    }
+    if (kept) return showImage(shot, kept);
+    $("img", shot)?.remove();
+    current = "";
+    read();
+  };
+
+  image.addEventListener("change", showOwn);
   codeUrl.addEventListener("change", checkCode);
   url.addEventListener("change", read);
   url.addEventListener("paste", () => setTimeout(read));
