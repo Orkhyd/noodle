@@ -54,10 +54,10 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   <meta property="og:site_name" content="${site.name}">
   <meta property="og:title" content="Pose ton projet, teste ceux de la classe">
   <meta property="og:description" content="Sites, jeux, applis ou extensions, tout se regarde et se suit sans compte. Pour ajouter le tien, colle son adresse ou laisse ton IA s'en charger.">
-  <meta property="og:image" content="${site.url}/embed.png?v=1">
+  <meta property="og:image" content="${site.url}/embed.png?v=2">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Le mot noodle, un bol renversé sur le n. Ses nouilles tombent dans une soupe où flottent un site, une manette et un téléphone.">
+  <meta property="og:image:alt" content="Le logo de Noodle : le mot noodle en blanc sur fond orange, un bol de nouilles renversé sur le n.">
   <meta name="twitter:card" content="summary_large_image">
   <title>${page.title ? `${page.title} · ${site.name}` : site.name}</title>
   <link rel="icon" href="/favicon.svg?v=3" type="image/svg+xml">
