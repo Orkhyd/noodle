@@ -19,7 +19,7 @@ export type Actions = {
 
 const INSTRUCTIONS = `Noodle is the page where a class shows its projects: websites, games, Claude artifacts, code repositories.
 Projects stay hosted where they are; Noodle keeps the link, a short description and a picture it takes itself.
-You act for the signed-in person and only see and change their own projects.
+You act for the signed-in person and only see and change their own projects, and those they share as a co-author. Inviting co-authors is done by the person, on the edit page of the project.
 Classmates read these texts: write them in French, plainly, unless asked otherwise.
 Call list_my_projects first to find the id of a project, or to see whether it is already there. If it is, update it instead of adding it again.
 Take what you can from the project you are working on (public address, repository, title, what it does) and only ask for what is missing. The address must be public, never localhost.
@@ -34,7 +34,7 @@ const FIELDS = {
   title: text(80).describe("Name of the project"),
   description: text(240).describe("What it is, in one sentence"),
   made_with: text(40).describe("Main tool it was made with, for example Claude Code, Cursor or Lovable"),
-  partners: text(120).describe("First names of the other people who made it, if any"),
+  partners: text(120).describe("First names of the people who made it too but have no account here, if any"),
   code_url: text(2000).describe("Public repository of the code"),
   tags: z
     .array(text(MAX_TAG))
@@ -75,6 +75,8 @@ export function createMcp({ actions, siteName, siteUrl }: { actions: Actions; si
       partners: project.partners,
       code_url: project.codeUrl,
       tags: project.tags,
+      added_by: project.author,
+      co_authors: project.coauthors.map(({ name }) => name),
       preview: project.ownImageAt ? "a picture chosen by the person" : project.shotPending ? "being taken" : project.shotAt ? "ready" : "none, the site could not be captured",
       versions: versions.map((version) => ({ id: version.id, name: version.name, changes: version.changes, announced: new Date(version.createdAt).toISOString() })),
     };
@@ -193,6 +195,7 @@ export function createMcp({ actions, siteName, siteUrl }: { actions: Actions; si
       async ({ id: projectId }) => {
         const project = mine(projectId);
         if (!project) return fail(NOT_YOURS);
+        if (project.memberId !== memberId) return fail(`Only ${project.author}, who added this project, can remove it.`);
         await actions.remove(project);
         return say(`« ${project.title} » is removed.`);
       },

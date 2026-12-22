@@ -54,7 +54,7 @@ function setup() {
   /** A visitor with their own cookies. */
   const visitor = () => {
     const jar = new Map<string, string>();
-    const send = async (path: string, form?: Record<string, string | File>, headers: Record<string, string> = {}) => {
+    const send = async (path: string, form?: Record<string, string | File | string[]>, headers: Record<string, string> = {}) => {
       const reply = await app.request(path, {
         method: form ? "POST" : "GET",
         body: form ? bodyOf(form) : undefined,
@@ -82,10 +82,10 @@ function setup() {
   return { store, clock, web, phone, visitor, shotsDir, stop, restart: () => createApp(options).resume() };
 }
 
-const bodyOf = (form: Record<string, string | File>) => {
+const bodyOf = (form: Record<string, string | File | string[]>) => {
   const files = Object.values(form).some((value) => value instanceof File);
   const body = files ? new FormData() : new URLSearchParams();
-  for (const [name, value] of Object.entries(form)) body.append(name, value as string);
+  for (const [name, value] of Object.entries(form)) for (const one of [value].flat()) body.append(name, one as string);
   return body;
 };
 const PNG = "\x89PNG\r\n\x1a\n";
@@ -231,6 +231,91 @@ test("tags say what a project is, and everybody can filter with them", async () 
   assert.deepEqual(store.project(1)?.tags, []);
 });
 
+test("co-authors share a project once they accept", async () => {
+  const { visitor, store } = setup();
+  const [zoe, tom, lea, max] = [visitor(), visitor(), visitor(), visitor()];
+  await zoe.join("Zoé");
+  await tom.join("Tom");
+  await lea.join("Léa");
+  await max.signIn("Max");
+  const values = { url: "a.fr", title: "Jeu" };
+  assert.match((await zoe.send("/ajouter")).body, /value="3" *> Léa[\s\S]*value="2" *> Tom/);
+  assert.doesNotMatch((await zoe.send("/ajouter")).body, / Max/, "only accepted people can be invited");
+  await zoe.send("/ajouter", { ...values, "coauteurs[]": ["", "2", "3", "4", "1", "99", "x"] });
+  assert.deepEqual(store.teamOf(1), [{ id: 2, joined: false }, { id: 3, joined: false }]);
+
+  assert.doesNotMatch((await visitor().send("/")).body, /avec|t'invite|t&#39;invite/, "nobody is shown before they accept");
+  assert.equal((await tom.send("/projet/1/modifier")).status, 404);
+  assert.match((await tom.send("/")).body, /<strong>Zoé<\/strong> t'invite[\s\S]*action="\/projet\/1\/rejoindre"/);
+  assert.equal((await max.send("/projet/1/rejoindre", {})).status, 404);
+  assert.equal((await tom.send("/projet/1/rejoindre", {})).location, "/?fait=rejoint#projet-1");
+  assert.equal((await lea.send("/projet/1/quitter", {})).location, "/?fait=quitte#projet-1");
+  assert.deepEqual(store.teamOf(1), [{ id: 2, joined: true }]);
+  assert.equal((await lea.send("/projet/1/rejoindre", {})).status, 404, "a refused invitation is gone");
+
+  const home = (await visitor().send("/")).body;
+  assert.match(home, /data-search="Zoé">Zoé<\/a> avec <a [^>]*data-search="Tom">Tom<\/a>,/);
+  const form = (await tom.send("/projet/1/modifier")).body;
+  assert.ok(form.includes("Quitter le projet") && !form.includes("Retirer le projet") && !form.includes("coauteurs[]"));
+  await tom.send("/projet/1/modifier", { ...values, title: "Notre jeu", partners: "Ines", "coauteurs[]": ["", "3"] });
+  assert.equal(store.project(1)?.title, "Notre jeu");
+  assert.match((await visitor().send("/")).body, />Tom<\/a>, Ines,/);
+  assert.deepEqual(store.teamOf(1), [{ id: 2, joined: true }], "co-authors do not choose the team");
+  assert.equal((await tom.send("/projet/1/version", { name: "2", changes: "Mieux" })).status, 303);
+  assert.equal((await tom.send("/projet/1/retirer", {})).status, 404, "only the person who added it removes it");
+
+  await zoe.send("/projet/1/modifier", values);
+  assert.equal(store.teamOf(1).length, 1, "a form opened before teams existed does not empty them");
+  store.decide(2, "refused");
+  assert.equal((await tom.send("/projet/1/modifier")).status, 404);
+  await zoe.send("/projet/1/modifier", { ...values, "coauteurs[]": ["", "2"] });
+  assert.deepEqual(store.teamOf(1), [{ id: 2, joined: true }], "someone whose access ended stays named");
+  await zoe.send("/projet/1/modifier", { ...values, "coauteurs[]": "" });
+  assert.deepEqual(store.teamOf(1), []);
+  await zoe.send("/projet/1/modifier", { ...values, "coauteurs[]": ["", "3"] });
+  await lea.send("/projet/1/rejoindre", {});
+  assert.equal((await lea.send("/projet/1/quitter", {})).status, 303);
+  assert.equal((await lea.send("/projet/1/modifier")).status, 404);
+  assert.equal((await zoe.send("/projet/1/retirer", {})).location, "/?fait=retire");
+});
+
+test("a typing mistake in the form keeps the chosen team", async () => {
+  const { visitor, store } = setup();
+  const [zoe, tom] = [visitor(), visitor()];
+  await zoe.join("Zoé");
+  await tom.join("Tom");
+  const reply = await zoe.send("/ajouter", { url: "a.fr", title: "", "coauteurs[]": ["", "2"] });
+  assert.equal(reply.status, 400);
+  assert.match(reply.body, /value="2" checked> Tom/);
+  assert.equal(store.projects().length, 0);
+});
+
+test("people and the admin can change the name that is shown", async () => {
+  const { visitor, store } = setup();
+  const [admin, tom, zoe] = [visitor(), visitor(), visitor()];
+  await admin.signIn(`Marius|Roy|${ADMIN}`);
+  await tom.join("xXDarkXx|Petit|tom@exemple.fr");
+  await zoe.join("Zoé|Martin|zoe@exemple.fr");
+  assert.equal((await visitor().send("/moi")).location, "/connexion?suite=/moi");
+  assert.match((await tom.send("/moi")).body, /value="xXDarkXx"/);
+
+  assert.equal((await tom.send("/moi", { name: "  Tom\u200b  " })).location, "/moi?fait=nom");
+  assert.equal(store.member(2)?.name, "Tom");
+  for (const wrong of ["", "  ", "123", "\u200b"]) assert.equal((await tom.send("/moi", { name: wrong })).status, 400);
+  assert.equal(store.member(2)?.name, "Tom");
+  await tom.signIn("xXDarkXx|Petit|tom@exemple.fr");
+  assert.equal(store.member(2)?.name, "Tom", "signing in again keeps it");
+
+  await tom.send("/moi", { name: "Marius" });
+  assert.deepEqual([store.member(1)?.name, store.member(2)?.name], ["Marius R.", "Marius P."], "nobody can pass for someone else");
+  assert.match((await tom.send("/moi")).body, /value="Marius"[\s\S]*Marius P\./);
+
+  assert.equal((await zoe.send("/personnes/2/nom", { name: "Thomas" })).status, 404);
+  assert.equal((await admin.send("/personnes/2/nom", { name: "Thomas" })).location, "/personnes");
+  assert.deepEqual([store.member(1)?.name, store.member(2)?.name], ["Marius", "Thomas"]);
+  assert.match((await admin.send("/personnes")).body, /<strong>xXDarkXx Petit<\/strong> <span>affiché «\u00a0Thomas\u00a0»/);
+});
+
 test("a picture that cannot be used is explained, and nothing is added", async () => {
   const { visitor, store } = setup();
   const zoe = visitor();
@@ -346,7 +431,7 @@ test("two people with the same first name are told apart everywhere, but only on
   await namesake.send("/ajouter", { url: "b.fr", title: "B" });
   assert.deepEqual(store.projects().map(({ author }) => author).sort(), ["Zoé D.", "Zoé M."]);
   const home = (await zoe.send("/")).body;
-  assert.match(home, /<span>Zoé M\.<\/span>/);
+  assert.match(home, /<a href="\/moi">Zoé M\.<\/a>/);
   assert.match(home, /data-search="Zoé D\."/);
   assert.doesNotMatch(home, /Martin|Durand/);
   assert.match((await zoe.send("/ajouter", { url: "b.fr", title: "C" })).body, /Déjà ajouté : « B », par Zoé D\./);

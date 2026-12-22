@@ -5,7 +5,7 @@ import type { MediaInfo } from "./media.ts";
 import { displayNames } from "./names.ts";
 
 export type Status = "waiting" | "accepted" | "refused";
-export type Member = { id: number; name: string; fullName: string; email: string; status: Status; googleId: string | null; createdAt: number };
+export type Member = { id: number; name: string; givenName: string; familyName: string; fullName: string; email: string; status: Status; googleId: string | null; createdAt: number };
 
 export type Project = {
   id: number;
@@ -18,6 +18,7 @@ export type Project = {
   tags: string[];
   memberId: number;
   author: string;
+  coauthors: { id: number; name: string }[];
   createdAt: number;
   /** When the current preview was taken; null while there is none. */
   shotAt: number | null;
@@ -39,13 +40,16 @@ export type ProjectInput = Pick<Project, "url" | "title" | "description" | "made
 
 export type Store = ReturnType<typeof openStore>;
 
+export const madeBy = ({ memberId, coauthors }: Pick<Project, "memberId" | "coauthors">, id: number | undefined) =>
+  memberId === id || coauthors.some((coauthor) => coauthor.id === id);
+
 const SELECT = `
   SELECT p.id, p.url, p.title, p.description, p.made_with AS madeWith, p.partners, p.code_url AS codeUrl,
          p.member_id AS memberId, p.created_at AS createdAt,
          p.shot_at AS shotAt, p.shot_pending AS shotPending, p.own_image_at AS ownImageAt, p.media, p.tags
   FROM projects p`;
 
-const MEMBERS = "SELECT id, name, full_name AS fullName, email, status, google_id AS googleId, created_at AS createdAt FROM members";
+const MEMBERS = "SELECT id, name, name AS givenName, family_name AS familyName, full_name AS fullName, email, status, google_id AS googleId, created_at AS createdAt FROM members";
 const MEMBER_COLUMNS = `(
       id INTEGER PRIMARY KEY,
       google_id TEXT UNIQUE,
@@ -53,7 +57,8 @@ const MEMBER_COLUMNS = `(
       full_name TEXT NOT NULL,
       email TEXT NOT NULL,
       status TEXT NOT NULL CHECK (status IN ('waiting', 'accepted', 'refused')),
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      family_name TEXT NOT NULL DEFAULT ''
     )`;
 
 const VERSIONS = "SELECT id, project_id AS projectId, name, changes, created_at AS createdAt FROM versions";
@@ -72,7 +77,7 @@ export function openStore(path: string) {
       PRAGMA foreign_keys = OFF;
       BEGIN;
       CREATE TABLE members_with_google ${MEMBER_COLUMNS};
-      INSERT INTO members_with_google SELECT id, NULL, name, name, '', 'accepted', created_at FROM members;
+      INSERT INTO members_with_google (id, name, full_name, email, status, created_at) SELECT id, name, name, '', 'accepted', created_at FROM members;
       DROP TABLE members;
       ALTER TABLE members_with_google RENAME TO members;
       COMMIT;
@@ -98,6 +103,12 @@ export function openStore(path: string) {
       own_image_at INTEGER,
       tags TEXT NOT NULL DEFAULT '[]'
     );
+    CREATE TABLE IF NOT EXISTS coauthors (
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      member_id INTEGER NOT NULL REFERENCES members(id),
+      joined INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (project_id, member_id)
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS versions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -135,13 +146,20 @@ export function openStore(path: string) {
     );
   `);
 
-  for (const [column, type] of [["media", "TEXT NOT NULL DEFAULT '[]'"], ["own_image_at", "INTEGER"], ["tags", "TEXT NOT NULL DEFAULT '[]'"]]) {
-    if (!db.prepare(`SELECT 1 FROM pragma_table_info('projects') WHERE name = '${column}'`).get()) db.exec(`ALTER TABLE projects ADD COLUMN ${column} ${type}`);
+  const has = (table: string, column: string) => !!db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, column);
+  for (const [column = "", type] of [["media", "TEXT NOT NULL DEFAULT '[]'"], ["own_image_at", "INTEGER"], ["tags", "TEXT NOT NULL DEFAULT '[]'"]]) {
+    if (!has("projects", column)) db.exec(`ALTER TABLE projects ADD COLUMN ${column} ${type}`);
+  }
+  if (!has("members", "family_name")) {
+    db.exec(`
+      ALTER TABLE members ADD COLUMN family_name TEXT NOT NULL DEFAULT '';
+      UPDATE members SET family_name = trim(substr(full_name, length(name) + 1)) WHERE substr(full_name, 1, length(name) + 1) = name || ' ';
+    `);
   }
 
   function shownNames(): Map<number, string> {
     const everybody = db.prepare(`${MEMBERS} ORDER BY id`).all() as unknown as Member[];
-    const authors = new Set(db.prepare("SELECT DISTINCT member_id AS id FROM projects").all().map(({ id }) => Number(id)));
+    const authors = new Set(db.prepare("SELECT member_id AS id FROM projects UNION SELECT member_id FROM coauthors WHERE joined = 1").all().map(({ id }) => Number(id)));
     const seenByTheClass = everybody.filter(({ id, status }) => status === "accepted" || authors.has(id));
     return new Map([...displayNames(everybody), ...displayNames(seenByTheClass)]);
   }
@@ -149,7 +167,10 @@ export function openStore(path: string) {
   function read(where: string, ...values: (string | number)[]): Project[] {
     const names = shownNames();
     const rows = db.prepare(`${SELECT} ${where}`).all(...values);
-    return rows.map((row) => ({ ...row, author: names.get(Number(row.memberId)), media: JSON.parse(String(row.media)), tags: JSON.parse(String(row.tags)) })) as unknown as Project[];
+    const joined = db.prepare("SELECT project_id AS projectId, member_id AS id FROM coauthors WHERE joined = 1").all() as { projectId: number; id: number }[];
+    const teams = Map.groupBy(joined, ({ projectId }) => projectId);
+    const teamOf = (projectId: number) => (teams.get(projectId) ?? []).map(({ id }) => ({ id, name: names.get(id) }));
+    return rows.map((row) => ({ ...row, author: names.get(Number(row.memberId)), coauthors: teamOf(Number(row.id)), media: JSON.parse(String(row.media)), tags: JSON.parse(String(row.tags)) })) as unknown as Project[];
   }
 
   const readVersions = (where: string, ...values: number[]) =>
@@ -193,18 +214,20 @@ export function openStore(path: string) {
       const withoutGoogle = readMembers("WHERE google_id IS NULL");
       const known = readMembers("WHERE google_id = ?", person.googleId)[0] ?? (admin && withoutGoogle.length === 1 ? withoutGoogle[0] : undefined);
       if (known) {
-        db.prepare("UPDATE members SET google_id = ?, email = ?, full_name = ?, status = ? WHERE id = ?").run(
+        db.prepare("UPDATE members SET google_id = ?, email = ?, full_name = ?, family_name = ?, status = ? WHERE id = ?").run(
           person.googleId,
           person.email,
           fullName,
+          person.familyName,
           admin ? "accepted" : known.status,
           known.id,
         );
       } else {
-        db.prepare("INSERT INTO members (google_id, name, full_name, email, status, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
+        db.prepare("INSERT INTO members (google_id, name, full_name, family_name, email, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
           person.googleId,
           person.name,
           fullName,
+          person.familyName,
           person.email,
           admin ? "accepted" : "waiting",
           now,
@@ -220,6 +243,22 @@ export function openStore(path: string) {
     decide(id: number, status: Status) {
       db.prepare("UPDATE members SET status = ? WHERE id = ?").run(status, id);
     },
+    rename(id: number, name: string) {
+      db.prepare("UPDATE members SET name = ? WHERE id = ?").run(name, id);
+    },
+
+    teamOf: (projectId: number) =>
+      db.prepare("SELECT member_id AS id, joined FROM coauthors WHERE project_id = ? ORDER BY member_id").all(projectId).map(({ id, joined }) => ({ id: Number(id), joined: joined === 1 })),
+    setTeam(projectId: number, ids: number[]) {
+      const kept = JSON.stringify(ids);
+      db.prepare("DELETE FROM coauthors WHERE project_id = ? AND member_id NOT IN (SELECT value FROM json_each(?))").run(projectId, kept);
+      db.prepare("INSERT OR IGNORE INTO coauthors (project_id, member_id) SELECT ?, value FROM json_each(?)").run(projectId, kept);
+    },
+    joinTeam: (projectId: number, memberId: number) =>
+      db.prepare("UPDATE coauthors SET joined = 1 WHERE project_id = ? AND member_id = ? AND joined = 0").run(projectId, memberId).changes > 0,
+    leaveTeam: (projectId: number, memberId: number) =>
+      db.prepare("DELETE FROM coauthors WHERE project_id = ? AND member_id = ?").run(projectId, memberId).changes > 0,
+    invitationsOf: (memberId: number) => read("WHERE p.id IN (SELECT project_id FROM coauthors WHERE member_id = ? AND joined = 0) ORDER BY p.id", memberId),
 
     projects: () => read("ORDER BY p.created_at DESC, p.id DESC"),
     project: (id: number) => read("WHERE p.id = ?", id)[0],

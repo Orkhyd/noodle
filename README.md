@@ -9,6 +9,10 @@ hosted wherever they are; Noodle keeps the link, a short description and a pictu
   ask for a notification: the admin for new requests, the person waiting for the answer. The site shows first
   names only, with up to three letters of the family name when two people share one (`src/names.ts`); full names
   and addresses are for the admin.
+- **A project can have several authors.** Whoever added it invites accepted people from the form. They show up on it, and
+  can edit it and announce versions, once they accept. Only the first author and the admin choose the team and remove
+  the project.
+- **People choose the name shown**, from their name at the top of the page. The admin can also change it on "Personnes".
 - **The code can come with the demo.** A project has a field for its repository, shown as "Voir le code". The
   form warns when the repository cannot be opened by everyone.
 - **Tags say what a project is** (jeu, CV, appli mobile…), and filter the page. Some are suggested, others can be made
@@ -80,7 +84,8 @@ The site is also a remote MCP server, at `PUBLIC_URL` followed by `/mcp`. The "M
 - **No key to copy.** The AI registers itself, then opens the site, where the person signs in with Google as usual and
   accepts (`src/oauth.ts`). Only accepted people can, and removing their access also stops their AI at once.
 - **Its own projects only.** An AI sees and changes the projects of the person who connected it, even the admin's:
-  texts written by others could otherwise talk it into changing their projects.
+  texts written by others could otherwise talk it into changing their projects. A shared project only reaches it once the
+  person has accepted the invitation.
 - **Tags without asking.** The tools ask the AI to tag each new project, from a fixed list. It never reads the tags of
   others, for the reason above.
 - **Same rules as the forms.** Both go through `checkProject` and `checkVersion` in `src/app.ts`. The tools are in

@@ -47,6 +47,8 @@ test("projects added before Google sign-in go to the admin", () => {
   assert.deepEqual([tom.id, tom.status], [2, "waiting"]);
   const admin = store.signIn({ googleId: "m", email: "m@exemple.fr", name: "Marie-Lou", familyName: "Roy" }, true, 9);
   assert.deepEqual([admin.id, admin.name, admin.fullName, admin.status], [1, "Marie", "Marie-Lou Roy", "accepted"]);
+  store.rename(admin.id, "Tom");
+  assert.deepEqual(store.members().filter(({ status }) => status === "accepted").map(({ name }) => name), ["Tom"]);
   assert.throws(() => store.add({ url: "c.fr", title: "C", description: "", madeWith: "", partners: "", codeUrl: "", tags: [] }, 99, 9), /FOREIGN KEY/);
   store.close();
 });

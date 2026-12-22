@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { displayNames } from "../src/names.ts";
 
 const shown = (...fullNames: string[]) =>
-  [...displayNames(fullNames.map((fullName, id) => ({ id, name: fullName.split(" ")[0] ?? "", fullName }))).values()];
+  [...displayNames(fullNames.map((fullName, id) => ({ id, name: fullName.split(" ")[0] ?? "", familyName: fullName.split(" ").slice(1).join(" ") }))).values()];
 
 test("a first name stays alone as long as nobody else has it", () => {
   assert.deepEqual(shown("Zoé Martin", "Tom Martin"), ["Zoé", "Tom"]);

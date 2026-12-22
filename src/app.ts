@@ -8,7 +8,7 @@ import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, getSignedCookie, setCookie, setSignedCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
 import type { Converter, Visitor } from "./browser.ts";
-import type { Device, Member, Project, ProjectInput, Store, VersionInput } from "./db.ts";
+import { type Device, type Member, madeBy, type Project, type ProjectInput, type Store, type VersionInput } from "./db.ts";
 import { newAttempt, type SignIn } from "./google.ts";
 import { domainOf, parseLink } from "./links.ts";
 import { type Actions, createMcp } from "./mcp.ts";
@@ -16,7 +16,7 @@ import { imageType, type MediaInfo } from "./media.ts";
 import { createOAuth, isApp } from "./oauth.ts";
 import { type Message, type Push, readDevice } from "./push.ts";
 import { countTags, readTags } from "./tags.ts";
-import { aiPage, consentPage, decisionPage, type FieldErrors, gallery, layout, messagePage, peoplePage, projectForm, type Session, signInPage, slidesOf, versionForm, versionLabel } from "./views.ts";
+import { accountPage, aiPage, consentPage, decisionPage, type FieldErrors, gallery, layout, messagePage, peoplePage, projectForm, type Session, signInPage, slidesOf, type Team, versionForm, versionLabel } from "./views.ts";
 
 export type Config = {
   siteName: string;
@@ -47,6 +47,9 @@ const NOTICES: Record<string, string> = {
   apercu: "L'aperçu va être refait.",
   image: "Ton image est retirée.",
   version: "Nouvelle version annoncée.",
+  rejoint: "Tu fais maintenant partie du projet.",
+  quitte: "C'est noté, tu ne fais pas partie de ce projet.",
+  nom: "Ton prénom est changé.",
 };
 
 const EMPTY: ProjectInput = { url: "", title: "", description: "", madeWith: "", partners: "", codeUrl: "", tags: [] };
@@ -224,7 +227,7 @@ export function createApp(options: {
 
   const actions: Actions = {
     projectsOf: (memberId) =>
-      store.projects().filter((project) => project.memberId === memberId).map((project) => ({ project, versions: store.versionsOf(project.id) })),
+      store.projects().filter((project) => madeBy(project, memberId)).map((project) => ({ project, versions: store.versionsOf(project.id) })),
     check: checkProject,
     add(values, memberId) {
       const id = store.add(values, memberId, now());
@@ -393,6 +396,7 @@ export function createApp(options: {
         session: c.get("session"),
         now: at,
         lastVisit,
+        invitations: store.invitationsOf(c.get("session")?.id ?? 0),
         notice: NOTICES[c.req.query("fait") ?? ""],
       }),
     );
@@ -401,7 +405,7 @@ export function createApp(options: {
   // --- Joining -----------------------------------------------------------------------------------
 
   function nextPage(value: unknown): string {
-    if (value === "/ajouter" || value === "/ia") return value;
+    if (value === "/ajouter" || value === "/ia" || value === "/moi") return value;
     if (typeof value !== "string" || !value.startsWith("/autoriser?") || value.length > MAX_NEXT) return "/";
     const { pathname, search } = new URL(value, config.siteUrl);
     return pathname + search;
@@ -485,6 +489,23 @@ export function createApp(options: {
     return c.redirect(reponse === "oui" ? oauth.approve(request.asked, session.id) : oauth.deny(request.asked), 303);
   });
 
+  app.get("/moi", (c) => {
+    const person = c.get("session") && c.get("person");
+    if (!person) return c.redirect("/connexion?suite=/moi");
+    c.header("Cache-Control", "no-store");
+    return page(c, "Ton compte", accountPage({ person, value: person.givenName, notice: NOTICES[c.req.query("fait") ?? ""] }));
+  });
+
+  app.post("/moi", async (c) => {
+    const person = c.get("session") && c.get("person");
+    if (!person) return c.redirect("/connexion?suite=/moi", 303);
+    const { name: typed } = await c.req.parseBody();
+    const name = nameFrom(typed);
+    if (!name) return page(c, "Ton compte", accountPage({ person, value: text(typed, 40), error: "Écris un prénom, avec au moins une lettre." }), 400);
+    store.rename(person.id, name);
+    return c.redirect("/moi?fait=nom", 303);
+  });
+
   app.get("/ia", (c) => {
     const session = c.get("session");
     if (!session) return c.redirect("/connexion?suite=/ia");
@@ -511,15 +532,38 @@ export function createApp(options: {
     return image ? { image } : { error: "Cette image n'a pas pu être lue. Essaie avec une autre." };
   }
 
-  async function readForm(c: Context, self?: Project): Promise<{ values: ProjectInput; errors: FieldErrors; image?: Buffer }> {
+  const owns = (c: Context<Env>, project: Project) => !!c.get("session")?.admin || c.get("session")?.id === project.memberId;
+
+  function teamFor(c: Context<Env>, project?: Project, chosen?: number[]): Team | null {
+    if (project && !owns(c, project)) return null;
+    const team = project ? store.teamOf(project.id) : [];
+    const ownerId = project?.memberId ?? c.get("session")?.id;
+    const people = store.members().filter(({ id, status }) => id !== ownerId && (status === "accepted" || team.some((one) => one.id === id)));
+    return {
+      people: people.map(({ id, name }) => ({ id, name, pending: team.some((one) => one.id === id && !one.joined) })).sort((a, b) => a.name.localeCompare(b.name, "fr")),
+      chosen: chosen ?? team.map(({ id }) => id),
+    };
+  }
+
+  const form = (c: Context<Env>, options: { values: ProjectInput; errors: FieldErrors; project?: Project; team?: number[] }) =>
+    projectForm({
+      ...options,
+      usedTags: usedTags(),
+      team: teamFor(c, options.project, options.team),
+      canLeave: !!options.project?.coauthors.some(({ id }) => id === c.get("session")?.id),
+    });
+
+  async function readForm(c: Context<Env>, self?: Project): Promise<{ values: ProjectInput; errors: FieldErrors; image?: Buffer; team?: number[] }> {
     const body = await c.req.parseBody();
+    const invited = body["coauteurs[]"] === undefined ? undefined : [body["coauteurs[]"]].flat().map(Number);
+    const team = invited && teamFor(c, self)?.people.map(({ id }) => id).filter((id) => invited.includes(id));
     const { values, errors } = checkProject(body as Partial<Record<keyof ProjectInput, unknown>>, self);
     if (Object.keys(errors).length) {
       const chosen = body.image instanceof File && body.image.size > 0;
-      return { values, errors: chosen ? { ...errors, image: "Choisis ton image à nouveau." } : errors };
+      return { values, team, errors: chosen ? { ...errors, image: "Choisis ton image à nouveau." } : errors };
     }
     const { image, error } = await readImage(body.image);
-    return { values, errors: error ? { image: error } : {}, image };
+    return { values, team, errors: error ? { image: error } : {}, image };
   }
 
   async function keepImage(id: number, image: Buffer | undefined) {
@@ -530,15 +574,16 @@ export function createApp(options: {
 
   app.get("/ajouter", (c) => {
     if (!c.get("session")) return c.redirect("/connexion?suite=/ajouter");
-    return page(c, "Ajouter un projet", projectForm({ values: EMPTY, errors: {}, usedTags: usedTags() }));
+    return page(c, "Ajouter un projet", form(c, { values: EMPTY, errors: {} }));
   });
 
   app.post("/ajouter", async (c) => {
     const session = c.get("session");
     if (!session) return c.redirect("/connexion?suite=/ajouter", 303);
-    const { values, errors, image } = await readForm(c);
-    if (Object.keys(errors).length) return page(c, "Ajouter un projet", projectForm({ values, errors, usedTags: usedTags() }), 400);
+    const { values, errors, image, team } = await readForm(c);
+    if (Object.keys(errors).length) return page(c, "Ajouter un projet", form(c, { values, errors, team }), 400);
     const id = actions.add(values, session.id);
+    if (team) store.setTeam(id, team);
     await keepImage(id, image);
     return c.redirect(`/?fait=ajoute#projet-${id}`, 303);
   });
@@ -595,23 +640,24 @@ export function createApp(options: {
   const owned = (c: Context<Env>): Project | undefined => {
     const session = c.get("session");
     const project = store.project(Number(c.req.param("id")));
-    return project && session && (session.admin || session.id === project.memberId) ? project : undefined;
+    return project && session && (session.admin || madeBy(project, session.id)) ? project : undefined;
   };
 
   app.get("/projet/:id{[0-9]+}/modifier", (c) => {
     const project = owned(c);
     if (!project) return notFound(c);
-    return page(c, `Modifier ${project.title}`, projectForm({ values: project, errors: {}, project, usedTags: usedTags() }));
+    return page(c, `Modifier ${project.title}`, form(c, { values: project, errors: {}, project }));
   });
 
   app.post("/projet/:id{[0-9]+}/modifier", async (c) => {
     const project = owned(c);
     if (!project) return notFound(c);
-    const { values, errors, image } = await readForm(c, project);
+    const { values, errors, image, team } = await readForm(c, project);
     if (Object.keys(errors).length) {
-      return page(c, `Modifier ${project.title}`, projectForm({ values, errors, project, usedTags: usedTags() }), 400);
+      return page(c, `Modifier ${project.title}`, form(c, { values, errors, project, team }), 400);
     }
     actions.change(project, values);
+    if (team) store.setTeam(project.id, team);
     await keepImage(project.id, image);
     return c.redirect(`/?fait=modifie#projet-${project.id}`, 303);
   });
@@ -631,9 +677,18 @@ export function createApp(options: {
     return c.redirect(`/?fait=image#projet-${project.id}`, 303);
   });
 
+  for (const [action, change, notice] of [["rejoindre", store.joinTeam, "rejoint"], ["quitter", store.leaveTeam, "quitte"]] as const) {
+    app.post(`/projet/:id{[0-9]+}/${action}`, (c) => {
+      const id = Number(c.req.param("id"));
+      const session = c.get("session");
+      if (!session || !change(id, session.id)) return notFound(c);
+      return c.redirect(`/?fait=${notice}#projet-${id}`, 303);
+    });
+  }
+
   app.post("/projet/:id{[0-9]+}/retirer", async (c) => {
     const project = owned(c);
-    if (!project) return notFound(c);
+    if (!project || !owns(c, project)) return notFound(c);
     await actions.remove(project);
     return c.redirect("/?fait=retire", 303);
   });
@@ -706,6 +761,14 @@ export function createApp(options: {
     });
   }
 
+  app.post("/personnes/:id{[0-9]+}/nom", async (c) => {
+    const member = c.get("session")?.admin ? store.member(Number(c.req.param("id"))) : undefined;
+    if (!member) return notFound(c);
+    const name = nameFrom((await c.req.parseBody()).name);
+    if (name) store.rename(member.id, name);
+    return c.redirect("/personnes", 303);
+  });
+
   app.post("/personnes/alertes", (c) => {
     const session = c.get("session");
     return session?.admin ? switchAlerts(c, session.id) : notFound(c);
@@ -736,6 +799,11 @@ const textsOf = (form: Record<string, unknown>) =>
 
 function text(value: unknown, max: number): string {
   return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "";
+}
+
+function nameFrom(value: unknown): string {
+  const name = typeof value === "string" ? text(value.replace(/\p{Cf}/gu, ""), 40) : "";
+  return /\p{L}/u.test(name) ? name : "";
 }
 
 /** Like `text`, but keeps the line breaks. */

@@ -1,6 +1,6 @@
 import { html, raw } from "hono/html";
 import { periodOf, shortDate, since } from "./dates.ts";
-import type { Connection, Member, Project, ProjectInput, Version, VersionInput } from "./db.ts";
+import { type Connection, type Member, madeBy, type Project, type ProjectInput, type Version, type VersionInput } from "./db.ts";
 import { domainOf, kindOf } from "./links.ts";
 import { isApp, isLocal } from "./oauth.ts";
 import { countTags, SUGGESTED, tagsOf } from "./tags.ts";
@@ -24,7 +24,7 @@ const plural = (count: number, one: string, many = `${one}s`) => `${count} ${cou
 function account({ person, session, waiting }: Viewer): Markup {
   if (!person) return html`<a class="who" href="/connexion">Se connecter</a>`;
   return html`<form method="post" action="/quitter" class="who">
-              ${session ? html`<span>${session.name}</span>` : html`<a href="/connexion">${person.status === "refused" ? "Demande refusée" : "Demande en attente"}</a>`}
+              ${session ? html`<a href="/moi">${session.name}</a>` : html`<a href="/connexion">${person.status === "refused" ? "Demande refusée" : "Demande en attente"}</a>`}
               ${session ? html`<a href="/ia">Mon IA</a>` : ""}
               ${session?.admin ? html`<a href="/personnes">Personnes${waiting ? html`<mark aria-label="${plural(waiting, "demande")}">${waiting}</mark>` : ""}</a>` : ""}
               <button class="link">Se déconnecter</button>
@@ -91,12 +91,15 @@ function versionLine(version: Version, now: number): Markup {
     <p class="changes">${version.changes}</p>`;
 }
 
+const personLink = (name: string) => html`<a href="/?q=${encodeURIComponent(name)}" data-search="${name}">${name}</a>`;
+
 function card(project: Project, now: number, options: { sticker: string; versions: Version[]; canEdit: boolean; mine: boolean }): Markup {
   const [latest, ...older] = options.versions;
   const kind = kindOf(project.url);
   const bare = !pictureOf(project) && !isPending(project);
   const tags = tagsOf(project);
-  const words = [project.title, ...tags, project.description, project.author, project.partners, project.madeWith, domainOf(project.url)];
+  const others = [...project.coauthors.map(({ name }) => personLink(name)), ...(project.partners ? [html`${project.partners}`] : [])];
+  const words = [project.title, ...tags, project.description, project.author, ...project.coauthors.map(({ name }) => name), project.partners, project.madeWith, domainOf(project.url)];
   return html`<li class="card" id="projet-${project.id}" data-kind="${kind}" data-tags="${JSON.stringify(tags)}" data-words="${words.join(" ")}" data-media="${JSON.stringify(slidesOf(project))}" ${project.ownImageAt ? "data-own" : ""}>
     ${shot(project)}
     ${options.sticker ? html`<span class="sticker">${options.sticker}</span>` : ""}
@@ -105,9 +108,7 @@ function card(project: Project, now: number, options: { sticker: string; version
     ${project.description ? html`<p class="description">${project.description}</p>` : ""}
     ${tags.length ? html`<p class="tags">${tags.map((tag) => html`<a href="/?tag=${encodeURIComponent(tag)}" data-tag="${tag}">${tag}</a>`)}</p>` : ""}
     <p class="meta">
-      <a href="/?q=${encodeURIComponent(project.author)}" data-search="${project.author}">${project.author}</a>${
-        project.partners ? html` avec ${project.partners}` : ""
-      }, <time datetime="${new Date(project.createdAt).toISOString()}">${shortDate(project.createdAt, now)}</time>
+      ${personLink(project.author)}${others.length ? html` avec ${others.map((other, index) => html`${index ? ", " : ""}${other}`)}` : ""}, <time datetime="${new Date(project.createdAt).toISOString()}">${shortDate(project.createdAt, now)}</time>
     </p>
     ${
       project.madeWith || project.codeUrl || options.canEdit
@@ -145,9 +146,10 @@ export function gallery(options: {
   now: number;
   /** End of the visitor's previous visit; null the first time. */
   lastVisit: number | null;
+  invitations: Project[];
   notice?: string;
 }): Markup {
-  const { projects, versions, pushKey, session, now, lastVisit, notice } = options;
+  const { projects, versions, pushKey, session, now, lastVisit, invitations, notice } = options;
   if (projects.length === 0) {
     return html`<section class="empty">
       <h1>Aucun projet pour l'instant.</h1>
@@ -160,7 +162,7 @@ export function gallery(options: {
 
   // What happened since the previous visit, except what this person did.
   const unseen = (project: Project, at: number | undefined) =>
-    lastVisit !== null && at !== undefined && at > lastVisit && project.memberId !== session?.id;
+    lastVisit !== null && at !== undefined && at > lastVisit && !madeBy(project, session?.id);
   const isNew = (project: Project) => unseen(project, project.createdAt);
   const isUpdated = (project: Project) => !isNew(project) && unseen(project, versionsOf.get(project.id)?.[0]?.createdAt);
   const news = [
@@ -178,6 +180,15 @@ export function gallery(options: {
 
   return html`
     ${notice ? html`<p class="notice" role="status">${notice}</p>` : ""}
+    ${invitations.map(
+      (project) => html`<section class="invitation" aria-label="Invitation">
+        <p><strong>${project.author}</strong> t'invite sur «\u00a0${project.title}\u00a0». Si tu acceptes, ton prénom s'affiche dessus et tu peux le modifier.</p>
+        <div class="choices">
+          <form method="post" action="/projet/${project.id}/rejoindre"><button class="button">Accepter</button></form>
+          <form method="post" action="/projet/${project.id}/quitter"><button class="button quiet">Refuser</button></form>
+        </div>
+      </section>`,
+    )}
     <h1 class="tally">${plural(projects.length, "projet")}${
       news.length > 0 && lastVisit !== null
         ? html`, dont ${news.map(([count, one, many], index) => html`${index ? " et " : ""}<mark>${plural(count, one, many)}</mark>`)} ${since(lastVisit, now)}`
@@ -205,8 +216,8 @@ export function gallery(options: {
             card(project, now, {
               versions: versionsOf.get(project.id) ?? [],
               sticker: isNew(project) ? "Nouveau" : isUpdated(project) ? versionLabel(versionsOf.get(project.id)?.[0]?.name ?? "") : "",
-              canEdit: !!session && (session.admin || session.id === project.memberId),
-              mine: session?.id === project.memberId,
+              canEdit: !!session && (session.admin || madeBy(project, session.id)),
+              mine: madeBy(project, session?.id),
             }),
           )}
         </ul>
@@ -223,7 +234,7 @@ export function signInPage(options: { next: string; adminName: string; error?: s
     ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
     <a class="google" href="/connexion/google?suite=${encodeURIComponent(next)}"><img src="/google.svg" alt="" width="20" height="20">Continuer avec Google</a>
     <p class="hint">La première fois, ${adminName || "l'admin du site"} doit accepter ta demande.</p>
-    <p class="hint">Ton prénom s'affiche à côté de tes projets, avec le début de ton nom si quelqu'un d'autre a le même. Ton nom complet et ton adresse e-mail ne sont visibles que par l'admin.</p>
+    <p class="hint">Ton prénom s'affiche à côté de tes projets, avec le début de ton nom si quelqu'un d'autre a le même. Les personnes acceptées le voient aussi pour t'inviter sur un projet. Tu pourras le changer. Ton nom complet et ton adresse e-mail ne sont visibles que par l'admin.</p>
   </section>`;
 }
 
@@ -257,7 +268,7 @@ export function consentPage(options: { siteName: string; address: string; client
     <ul class="rights">
       <li>Voir tes projets, en ajouter, les modifier et les retirer.</li>
       <li>Annoncer des versions aux personnes qui te suivent.</li>
-      <li>Rien sur les projets des autres.</li>
+      <li>Rien sur les projets des autres, sauf ceux que tu partages avec eux.</li>
     </ul>
     <form method="post" action="${address}" class="choices">
       <button class="button" name="reponse" value="oui">Autoriser</button>
@@ -311,6 +322,22 @@ export function aiPage(options: { siteName: string; address: string; connections
   </section>`;
 }
 
+export function accountPage(options: { person: Member; value: string; error?: string; notice?: string }): Markup {
+  const { person, value, error, notice } = options;
+  return html`<section class="narrow">
+    ${notice ? html`<p class="notice" role="status">${notice}</p>` : ""}
+    <h1>Ton compte</h1>
+    <form method="post" action="/moi" class="fields" novalidate>
+      ${field("name", "Prénom affiché", value, error, {
+        attributes: 'maxlength="40" required autocomplete="given-name"',
+        hint: `La classe te voit comme «\u00a0${person.name}\u00a0». Si quelqu'un d'autre a le même prénom, le début de ton nom s'ajoute tout seul.`,
+      })}
+      <button class="button">Enregistrer</button>
+    </form>
+    <p class="hint">Compte Google : ${person.email}</p>
+  </section>`;
+}
+
 type Person = Member & { admin: boolean; projects: number };
 
 export function peoplePage(options: { people: Person[]; pushKey: string; now: number }): Markup {
@@ -321,6 +348,13 @@ export function peoplePage(options: { people: Person[]; pushKey: string; now: nu
       <div>
         <p><strong>${person.fullName}</strong>${person.name === person.fullName ? "" : html` <span>affiché «\u00a0${person.name}\u00a0»</span>`}</p>
         <p>${person.email || "Pas encore de compte Google"}${person.status === "waiting" ? `, ${shortDate(person.createdAt, now)}` : ""}${person.projects ? `, ${plural(person.projects, "projet")}` : ""}</p>
+        <details>
+          <summary>Changer le nom affiché</summary>
+          <form method="post" action="/personnes/${person.id}/nom" class="choices">
+            <input name="name" value="${person.givenName}" maxlength="40" required autocomplete="off" aria-label="Nom affiché de ${person.fullName}">
+            <button class="button quiet">Enregistrer</button>
+          </form>
+        </details>
       </div>
       ${actions}
     </li>`;
@@ -356,14 +390,25 @@ function field(name: string, label: string, value: string, error: string | undef
     </div>`;
 }
 
+export type Team = { people: { id: number; name: string; pending: boolean }[]; chosen: number[] };
+
+const teamField = ({ people, chosen }: Team) => html`<fieldset class="team">
+    <legend>Avec qui <span>facultatif</span></legend>
+    <input type="hidden" name="coauteurs[]" value="">
+    <div>${people.map(({ id, name, pending }) => html`<label><input type="checkbox" name="coauteurs[]" value="${id}" ${chosen.includes(id) ? "checked" : ""}> ${name}${pending ? html` <span>invitation envoyée</span>` : ""}</label>`)}</div>
+    <p class="hint">Chaque personne verra une invitation sur la page d'accueil. Si elle accepte, elle pourra modifier le projet et annoncer des versions.</p>
+  </fieldset>`;
+
 export function projectForm(options: {
   values: ProjectInput;
   errors: FieldErrors;
   usedTags: string[];
+  team: Team | null;
+  canLeave: boolean;
   /** Set when editing. */
   project?: Project;
 }): Markup {
-  const { values, errors, usedTags, project } = options;
+  const { values, errors, usedTags, team, canLeave, project } = options;
   const proposed = [...new Set([...SUGGESTED, ...usedTags])].slice(0, PROPOSED_TAGS);
   const input = (name: Exclude<keyof ProjectInput, "tags">, label: string, config: FieldOptions) => field(name, label, values[name], errors[name], config);
 
@@ -403,10 +448,11 @@ export function projectForm(options: {
         })}
         ${input("madeWith", "Fait avec", { optional: true, attributes: 'maxlength="40" list="outils" autocomplete="off"' })}
         <datalist id="outils">${TOOLS.map((tool) => html`<option value="${tool}"></option>`)}</datalist>
-        ${input("partners", "Avec qui", {
+        ${team?.people.length ? teamField(team) : ""}
+        ${input("partners", team?.people.length ? "D'autres personnes" : "Avec qui", {
           optional: true,
           attributes: 'maxlength="120" autocomplete="off"',
-          hint: "Les prénoms des autres, si vous étiez plusieurs.",
+          hint: team?.people.length ? "Les prénoms de celles qui n'ont pas de compte ici." : "Les prénoms des autres, si vous étiez plusieurs.",
         })}
         <button class="button">${project ? "Enregistrer" : "Ajouter le projet"}</button>
       </form>
@@ -418,11 +464,16 @@ export function projectForm(options: {
                   ? html`<form method="post" action="/projet/${project.id}/image/retirer"><button class="link">Retirer mon image</button></form>`
                   : html`<form method="post" action="/projet/${project.id}/apercu"><button class="link">Refaire l'aperçu</button></form>`
               }
-              <details>
+              ${canLeave ? html`<form method="post" action="/projet/${project.id}/quitter"><button class="link">Quitter le projet</button></form>` : ""}
+              ${
+                team
+                  ? html`<details>
                 <summary>Retirer le projet</summary>
                 <p>Le projet disparaît de cette page pour tout le monde. Le site lui-même n'est pas touché.</p>
                 <form method="post" action="/projet/${project.id}/retirer"><button class="button warn">Retirer ${project.title}</button></form>
-              </details>
+              </details>`
+                  : ""
+              }
             </div>`
           : ""
       }
