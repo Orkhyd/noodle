@@ -24,6 +24,11 @@ brand.addEventListener("click", async (event) => {
   }
 });
 
+const wide = matchMedia("(min-width: 900.02px)");
+const unfold = () => wide.matches && $(".cards") && import("/hero.js");
+unfold();
+wide.addEventListener("change", unfold);
+
 // --- Search and filters ---------------------------------------------------------------------------
 
 const search = $("#search");
@@ -80,7 +85,7 @@ if (search) {
     search.value = "";
     tag = link.dataset.tag;
     apply();
-    scrollTo({ top: 0 });
+    $(".top").scrollIntoView();
   });
   for (const link of $$("[data-search]")) {
     link.addEventListener("click", (event) => {
@@ -89,7 +94,7 @@ if (search) {
       search.value = link.dataset.search;
       tag = "";
       apply();
-      scrollTo({ top: 0 });
+      $(".top").scrollIntoView();
     });
   }
   $("#clear").addEventListener("click", () => {
