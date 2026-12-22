@@ -22,7 +22,7 @@ npm run dev
 
 Then open http://localhost:3000. Without a `.env` file the class code is `classe`.
 
-`npm run verify` runs the type check and the tests.
+`npm run verify` runs the linter, the type check and the tests. GitHub runs it too, on every push.
 
 ## Settings
 
@@ -43,7 +43,8 @@ Changing either code signs everybody out.
 https://noodle.orkhyd.com runs on tower, in the `noodle` container, behind Pangolin (resource "Noodle", target
 `localhost:4610`, without Pangolin's login so that the class can open it).
 
-- **Update:** `sh deploy.sh` runs the checks, sends the code and rebuilds. The old version stays if the build fails.
+- **Update:** `sh deploy.sh` runs the checks, sends the code, rebuilds, then checks the live site. The old
+  version stays if the build fails.
 - **Code and settings:** `/mnt/user/appdata/bun-projects/noodle`. The codes are in its `.env`; after a change,
   run `docker compose up -d` there.
 - **Data:** `/mnt/user/appdata/noodle`, the database and the pictures. That is everything to back up.

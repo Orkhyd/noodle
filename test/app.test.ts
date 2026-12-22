@@ -277,7 +277,7 @@ test("a version needs a new name and a description, and only its author can anno
   assert.match(empty.body, /Donne un numéro ou un nom/);
   assert.match(empty.body, /Dis en quelques mots/);
   await announce("Noël");
-  assert.match((await announce("noël", "Bis")).body, /« noël » est déjà annoncée[^]*>Bis<\/textarea>/, "sending the form twice notifies once");
+  assert.match((await announce("noël", "Bis")).body, /« noël » est déjà annoncée[\s\S]*>Bis<\/textarea>/, "sending the form twice notifies once");
   await settle();
   assert.deepEqual(phone.sent.map(({ title }) => title), ["Mon jeu : Noël"]);
 

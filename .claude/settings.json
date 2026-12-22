@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"$PATH:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:$HOME/AppData/Local/vite-plus/bin\" node \"$CLAUDE_PROJECT_DIR/.claude/hooks/verify.mjs\" mark",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PATH=\"$PATH:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:$HOME/AppData/Local/vite-plus/bin\" node \"$CLAUDE_PROJECT_DIR/.claude/hooks/verify.mjs\" stop",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

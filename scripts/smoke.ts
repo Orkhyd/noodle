@@ -1,0 +1,30 @@
+const base = process.argv[2] ?? "https://noodle.orkhyd.com";
+const PATIENCE = 30_000;
+
+const checks: [path: string, expected: string, passes: (reply: Response, body: string) => boolean][] = [
+  ["/sante", "ok", (reply, body) => reply.ok && body === "ok"],
+  ["/", "the gallery", (reply, body) => reply.ok && body.includes('class="brand"')],
+  ["/style.css", "a style sheet", (reply) => reply.ok && /^text\/css/.test(reply.headers.get("content-type") ?? "")],
+  ["/panel.js", "a script", (reply) => reply.ok && /javascript/.test(reply.headers.get("content-type") ?? "")],
+  ["/fonts/archivo.woff2", "the font", (reply) => reply.ok],
+  ["/projet/0/etat", "JSON", (reply, body) => reply.ok && JSON.parse(body).pending === false],
+  ["/ajouter", "a redirection to the sign-in page", (reply) => reply.headers.get("location") === "/rejoindre?suite=/ajouter"],
+];
+
+const deadline = Date.now() + PATIENCE;
+
+async function check([path, expected, passes]: (typeof checks)[number]): Promise<string | null> {
+  for (;;) {
+    const got = await fetch(new URL(path, base), { redirect: "manual", signal: AbortSignal.timeout(10_000) })
+      .then(async (reply) => (passes(reply, await reply.text()) ? null : `status ${reply.status}`))
+      .catch((error: Error) => error.message);
+    if (got === null) return null;
+    if (Date.now() > deadline) return `${path}: expected ${expected}, got ${got}`;
+    await new Promise((done) => setTimeout(done, 1000));
+  }
+}
+
+const problems = (await Promise.all(checks.map(check))).filter((problem) => problem !== null);
+for (const problem of problems) console.error(`✖ ${problem}`);
+if (problems.length) process.exitCode = 1;
+else console.log(`✔ ${base} answers (${checks.length} checks)`);

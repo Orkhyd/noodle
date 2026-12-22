@@ -11,7 +11,9 @@
     "start": "node --env-file-if-exists=.env src/index.ts",
     "test": "node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
-    "verify": "npm run typecheck && npm test"
+    "verify": "node scripts/verify.ts",
+    "lint": "biome lint --error-on-warnings",
+    "verify:fast": "node scripts/verify.ts --fast"
   },
   "dependencies": {
     "@fontsource-variable/archivo": "^5.3.1",
@@ -21,6 +23,7 @@
     "web-push": "^4.0.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.11",
     "@types/node": "^26.6.12",
     "@types/web-push": "^3.6.4",
     "typescript": "^7.1.2"
