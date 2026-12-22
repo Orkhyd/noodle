@@ -240,24 +240,23 @@ export function openStore(path: string) {
       db.prepare("INSERT OR IGNORE INTO follows SELECT id, ? FROM devices WHERE endpoint = ?").run(projectId, device.endpoint);
       return true;
     },
-    alertRequests(device: Device, memberId: number, now: number): boolean {
+    alert(device: Device, memberId: number, now: number): boolean {
       if (!addDevice(device, now)) return false;
       db.prepare("INSERT OR REPLACE INTO request_alerts SELECT id, ? FROM devices WHERE endpoint = ?").run(memberId, device.endpoint);
       return true;
     },
-    stopRequestAlerts(endpoint: string) {
+    stopAlerts(endpoint: string) {
       db.prepare("DELETE FROM request_alerts WHERE device_id = (SELECT id FROM devices WHERE endpoint = ?)").run(endpoint);
       forgetIdleDevices();
     },
-    alertedToRequests: (endpoint: string) =>
+    stopAlertsOf(memberId: number) {
+      db.prepare("DELETE FROM request_alerts WHERE member_id = ?").run(memberId);
+      forgetIdleDevices();
+    },
+    alerted: (endpoint: string) =>
       !!db.prepare("SELECT 1 FROM request_alerts a JOIN devices d ON d.id = a.device_id WHERE d.endpoint = ?").get(endpoint),
-    requestDevices: (adminEmail: string) =>
-      db
-        .prepare(
-          `SELECT d.endpoint, d.p256dh, d.auth FROM request_alerts a JOIN devices d ON d.id = a.device_id
-           JOIN members m ON m.id = a.member_id WHERE m.email = ?`,
-        )
-        .all(adminEmail) as unknown as Device[],
+    alertDevices: (memberId: number) =>
+      db.prepare("SELECT d.endpoint, d.p256dh, d.auth FROM request_alerts a JOIN devices d ON d.id = a.device_id WHERE a.member_id = ?").all(memberId) as unknown as Device[],
     unfollow(endpoint: string, projectId: number) {
       db.prepare("DELETE FROM follows WHERE project_id = ? AND device_id = (SELECT id FROM devices WHERE endpoint = ?)").run(projectId, endpoint);
       forgetIdleDevices();

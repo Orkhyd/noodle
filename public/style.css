@@ -228,6 +228,7 @@ input:focus-visible, textarea:focus-visible { outline-offset: 0; border-radius: 
 [aria-invalid="true"] { border-color: var(--alert) !important; }
 label { display: block; margin-bottom: 6px; font-weight: 600; }
 label span { color: var(--muted); font-weight: 400; }
+.hint:empty { display: none; }
 .hint { margin-top: 6px; color: var(--muted); font-size: 0.9rem; }
 .error { margin-top: 6px; color: var(--alert); font-weight: 500; }
 .fields > .button { margin-top: 28px; }
@@ -241,6 +242,8 @@ label span { color: var(--muted); font-weight: 400; }
 .google:focus-visible { border-radius: var(--radius); }
 .error + .google { margin-top: 20px; }
 .button + .hint { margin-top: 24px; }
+#alerts:not(:empty) { margin-bottom: 20px; }
+.narrow #alerts .follow-note { max-width: 46ch; }
 .people li { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; justify-content: space-between; padding: 14px 0; border-bottom: 1px solid var(--line); }
 .people li > div:first-child { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 .people p + p, .people span { color: var(--muted); }

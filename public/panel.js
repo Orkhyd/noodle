@@ -110,8 +110,14 @@ function start() {
     words.append(title, ...[".description", ".meta"].map((part) => card.querySelector(part)?.cloneNode(true)).filter(Boolean));
     const actions = make("p", "actions");
     const { button, note } = followControl(card.id, link.textContent);
-    actions.append(make("a", "button", { ...site, textContent: "Ouvrir le site" }), button);
-    for (const extra of card.querySelectorAll(".extras a")) actions.append(extra.cloneNode(true));
+    actions.append(make("a", "button", { ...site, textContent: card.dataset.kind === "code" ? "Voir le code" : "Ouvrir le site" }));
+    const code = card.querySelector(".extras .code")?.cloneNode(true);
+    if (code) {
+      code.className = "button quiet";
+      actions.append(code);
+    }
+    actions.append(button);
+    for (const extra of card.querySelectorAll(".extras a:not(.code)")) actions.append(extra.cloneNode(true));
     const side = make("div", "side");
     side.append(actions, note);
     const versions = card.querySelector(".versions")?.cloneNode(true);

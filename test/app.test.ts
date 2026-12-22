@@ -244,7 +244,7 @@ test("the admin is told about each request once, on the browsers they chose", as
   await admin.signIn(`Prof||${ADMIN}`);
   await tom.join("Tom");
   assert.equal((await tom.send("/personnes/alertes", { ...browser("tom"), suivre: "oui" })).status, 404);
-  assert.deepEqual(JSON.parse((await admin.send("/personnes/alertes", { ...browser("prof"), suivre: "oui" })).body), { projets: [], demandes: true });
+  assert.deepEqual(JSON.parse((await admin.send("/personnes/alertes", { ...browser("prof"), suivre: "oui" })).body), { projets: [], alertes: true });
 
   const lea = visitor();
   await lea.signIn("Léa|Blanc|lea@exemple.fr");
@@ -253,11 +253,70 @@ test("the admin is told about each request once, on the browsers they chose", as
   await settle();
   assert.deepEqual(phone.sent, [{ to: "prof", title: "Léa Blanc veut rejoindre Noodle", body: "lea@exemple.fr", url: "/personnes", tag: "demande-3" }]);
 
-  assert.deepEqual(JSON.parse((await admin.send("/personnes/alertes", { ...browser("prof"), suivre: "non" })).body), { projets: [], demandes: false });
+  assert.deepEqual(JSON.parse((await admin.send("/personnes/alertes", { ...browser("prof"), suivre: "non" })).body), { projets: [], alertes: false });
   await visitor().signIn("Max");
   await settle();
   assert.equal(phone.sent.length, 1);
-  assert.equal(store.requestDevices(ADMIN).length, 0);
+  assert.equal(store.alertDevices(1).length, 0);
+});
+
+test("whoever waits can be told once that they are accepted", async () => {
+  const { visitor, phone, store, stop, restart } = setup();
+  const [admin, lea, max, ines] = [visitor(), visitor(), visitor(), visitor()];
+  await admin.signIn(`Prof||${ADMIN}`);
+  await admin.send("/personnes/alertes", { ...browser("prof"), suivre: "oui" });
+  assert.equal((await visitor().send("/connexion/alertes", { ...browser("x"), suivre: "oui" })).status, 403);
+  await lea.signIn("Léa");
+  await max.signIn("Max");
+  await ines.signIn("Inès");
+  await settle();
+  phone.sent.length = 0;
+  for (const [person, name] of [[lea, "lea"], [max, "max"], [ines, "ines"]] as const) {
+    assert.deepEqual(JSON.parse((await person.send("/connexion/alertes", { ...browser(name), suivre: "oui" })).body), { projets: [], alertes: true });
+  }
+
+  await admin.send("/personnes/3/refuser", {});
+  await admin.send("/personnes/2/accepter", {});
+  await settle();
+  assert.deepEqual(phone.sent, [{ to: "lea", title: "Noodle : ta demande est acceptée", body: "Tu peux maintenant ajouter ton projet.", url: "/ajouter", tag: "acceptee-2" }]);
+  assert.equal(store.alertDevices(2).length, 0, "nothing is kept once they know");
+  assert.equal((await lea.send("/connexion/alertes", { ...browser("lea"), suivre: "oui" })).status, 409);
+  assert.equal((await max.send("/connexion/alertes", { ...browser("max"), suivre: "oui" })).status, 403);
+
+  await admin.send("/personnes/2/refuser", {});
+  await admin.send("/personnes/2/accepter", {});
+  await settle();
+  assert.equal(phone.sent.length, 1);
+
+  phone.answers = ["failed"];
+  await admin.send("/personnes/4/accepter", {});
+  stop();
+  await settle();
+  assert.equal(phone.sent.length, 1);
+  restart();
+  await settle();
+  assert.deepEqual(phone.sent.map(({ to }) => to), ["lea", "ines"], "a restart does not lose it, and does not alert the admin");
+  assert.equal(store.alertDevices(1).length, 1);
+});
+
+test("the code of a project is offered to everybody, and its author is told when others cannot open it", async () => {
+  const { visitor, store, web } = setup();
+  const [zoe, admin] = [visitor(), visitor()];
+  await zoe.join("Zoé");
+  await admin.signIn(`Prof||${ADMIN}`);
+  assert.deepEqual(JSON.parse((await zoe.send("/depot", { url: "github.com/zoe/jeu" })).body), { ouvert: true });
+  web.reply = null;
+  assert.deepEqual(JSON.parse((await zoe.send("/depot", { url: "github.com/zoe/jeu" })).body), { ouvert: false });
+  assert.equal((await zoe.send("/depot", { url: "localhost:3000" })).status, 400);
+  assert.equal((await visitor().send("/depot", { url: "github.com/zoe/jeu" })).status, 403);
+
+  await zoe.send("/ajouter", { url: "demo.fr", title: "Jeu" });
+  assert.match((await zoe.send("/")).body, /href="\/projet\/1\/modifier#codeUrl">Ajouter le dépôt/);
+  for (const other of [admin, visitor()]) assert.doesNotMatch((await other.send("/")).body, /Ajouter le dépôt/);
+  await zoe.send("/projet/1/modifier", { url: "demo.fr", title: "Jeu", codeUrl: "github.com/zoe/jeu" });
+  assert.equal(store.project(1)?.codeUrl, "https://github.com/zoe/jeu");
+  assert.match((await visitor().send("/")).body, /class="code" href="https:\/\/github\.com\/zoe\/jeu"/);
+  assert.doesNotMatch((await zoe.send("/")).body, /Ajouter le dépôt/);
 });
 
 test("a sign-in only counts in the browser that started it", async () => {
@@ -365,8 +424,8 @@ async function withProject() {
 test("whoever follows a project is notified of a new version, and nobody else", async () => {
   const { zoe, follow, announce, phone, visitor, store } = await withProject();
   await zoe.send("/ajouter", { url: "b.fr", title: "Autre" });
-  assert.deepEqual(await follow("tom"), { projets: [1], demandes: false });
-  assert.deepEqual(await follow("tom"), { projets: [1], demandes: false }, "following twice changes nothing");
+  assert.deepEqual(await follow("tom"), { projets: [1], alertes: false });
+  assert.deepEqual(await follow("tom"), { projets: [1], alertes: false }, "following twice changes nothing");
   await follow("ines");
   await follow("lea", "oui", "2");
   assert.match((await zoe.send("/projet/1/version")).body, /2 personnes qui suivent ce projet recevront/);
@@ -378,11 +437,11 @@ test("whoever follows a project is notified of a new version, and nobody else", 
   assert.deepEqual(message, { title: "Mon jeu : Version 2.0", body: "Un mode sombre\nDes scores", url: "/?version=1#projet-1", tag: "version-1" });
   assert.match((await visitor().send("/")).body, /<strong>Version 2\.0<\/strong>/);
 
-  assert.deepEqual(await follow("tom", "non"), { projets: [], demandes: false });
+  assert.deepEqual(await follow("tom", "non"), { projets: [], alertes: false });
   await announce("3");
   await settle();
   assert.deepEqual(phone.sent.slice(2).map(({ to }) => to), ["ines"]);
-  assert.deepEqual(JSON.parse((await visitor().send("/abonnements/liste", { endpoint: browser("lea").endpoint })).body), { projets: [2], demandes: false });
+  assert.deepEqual(JSON.parse((await visitor().send("/abonnements/liste", { endpoint: browser("lea").endpoint })).body), { projets: [2], alertes: false });
 
   await zoe.send("/projet/1/retirer", {});
   assert.deepEqual([store.versions().length, store.followedBy(browser("ines").endpoint).length], [0, 0]);

@@ -5,7 +5,8 @@ const cards = [...document.querySelectorAll(".cards .card")];
 const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 const apple = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
-const REQUESTS = "demandes";
+const ALERTS = "alertes";
+const alerts = document.querySelector("#alerts");
 const followed = new Set();
 /** The button on screen: { id, name, button, note }. */
 let shown = null;
@@ -16,11 +17,10 @@ function paint() {
   for (const card of cards) card.classList.toggle("followed", followed.has(card.id));
   if (!shown) return;
   const on = followed.has(shown.id);
-  const requests = shown.id === REQUESTS;
-  if (requests) shown.button.textContent = on ? "Alertes activées" : "Me prévenir des demandes";
-  else shown.button.textContent = on ? "Suivi" : "Suivre";
+  const [off, active] = shown.id === ALERTS ? [alerts.dataset.label, "Alertes activées"] : ["Suivre", "Suivi"];
+  shown.button.textContent = on ? active : off;
   shown.button.setAttribute("aria-pressed", String(on));
-  const start = requests ? "Recevoir une notification à chaque demande" : "Recevoir une notification à chaque nouvelle version";
+  const start = shown.id === ALERTS ? "Recevoir une notification dans ce navigateur" : "Recevoir une notification à chaque nouvelle version";
   shown.button.title = on ? "Ne plus recevoir ces notifications" : start;
 }
 
@@ -51,12 +51,12 @@ async function post(path, subscription, values = {}) {
   if (result.error) throw new Error(result.error);
   followed.clear();
   for (const id of result.projets) followed.add(`projet-${id}`);
-  if (result.demandes) followed.add(REQUESTS);
+  if (result.alertes) followed.add(ALERTS);
 }
 
 const send = (id, subscription, suivre) =>
-  id === REQUESTS
-    ? post("/personnes/alertes", subscription, { suivre })
+  id === ALERTS
+    ? post(alerts.dataset.path, subscription, { suivre })
     : post("/abonnements", subscription, { projet: number(id), suivre });
 
 const number = (id) => id.replace("projet-", "");
@@ -94,7 +94,7 @@ async function follow(id, name, say) {
     throw new Error("Ton navigateur n'a pas pu activer les notifications. Réessaie, ou utilise un autre navigateur.");
   });
   await send(id, subscription, "oui");
-  say(id === REQUESTS ? "Tu recevras une notification ici à la prochaine demande." : `Tu recevras une notification ici à la prochaine version de ${name}.`);
+  say(id === ALERTS ? alerts.dataset.done : `Tu recevras une notification ici à la prochaine version de ${name}.`);
 }
 
 async function unfollow(id, say) {
@@ -111,8 +111,7 @@ if (supported && Notification.permission === "granted") {
     .then(paint, () => {});
 }
 
-const requestAlerts = document.querySelector("#request-alerts");
-if (requestAlerts) {
-  const { button, note } = followControl(REQUESTS, "");
-  requestAlerts.append(button, note);
+if (alerts) {
+  const { button, note } = followControl(ALERTS, "");
+  alerts.append(button, note);
 }

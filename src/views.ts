@@ -76,7 +76,7 @@ function versionLine(version: Version, now: number): Markup {
     <p class="changes">${version.changes}</p>`;
 }
 
-function card(project: Project, now: number, options: { sticker: string; versions: Version[]; canEdit: boolean }): Markup {
+function card(project: Project, now: number, options: { sticker: string; versions: Version[]; canEdit: boolean; mine: boolean }): Markup {
   const [latest, ...older] = options.versions;
   const kind = kindOf(project.url);
   const words = [project.title, project.description, project.author, project.partners, project.madeWith, domainOf(project.url)];
@@ -95,7 +95,8 @@ function card(project: Project, now: number, options: { sticker: string; version
       project.madeWith || project.codeUrl || options.canEdit
         ? html`<p class="extras">
             ${project.madeWith ? html`<a href="/?q=${encodeURIComponent(project.madeWith)}" data-search="${project.madeWith}">${project.madeWith}</a>` : ""}
-            ${project.codeUrl ? html`<a href="${project.codeUrl}" target="_blank" rel="noopener">Voir le code</a>` : ""}
+            ${project.codeUrl ? html`<a class="code" href="${project.codeUrl}" target="_blank" rel="noopener">Voir le code</a>` : ""}
+            ${options.mine && !project.codeUrl && kind !== "code" ? html`<a href="/projet/${project.id}/modifier#codeUrl">Ajouter le dépôt</a>` : ""}
             ${
               options.canEdit
                 ? html`<a href="/projet/${project.id}/version">Annoncer une version</a>
@@ -189,6 +190,7 @@ export function gallery(options: {
               versions: versionsOf.get(project.id) ?? [],
               sticker: isNew(project) ? "Nouveau" : isUpdated(project) ? versionLabel(versionsOf.get(project.id)?.[0]?.name ?? "") : "",
               canEdit: !!session && (session.admin || session.id === project.memberId),
+              mine: session?.id === project.memberId,
             }),
           )}
         </ul>
@@ -209,7 +211,10 @@ export function signInPage(options: { next: string; adminName: string; error?: s
   </section>`;
 }
 
-export function decisionPage({ person, adminName }: { person: Member; adminName: string }): Markup {
+const alertsButton = (pushKey: string, path: string, label: string, done: string) =>
+  html`<div id="alerts" data-push-key="${pushKey}" data-path="${path}" data-label="${label}" data-done="${done}"></div>`;
+
+export function decisionPage({ person, adminName, pushKey }: { person: Member; adminName: string; pushKey: string }): Markup {
   const admin = adminName || "l'admin du site";
   return html`<section class="narrow">
     ${
@@ -217,7 +222,8 @@ export function decisionPage({ person, adminName }: { person: Member; adminName:
         ? html`<h1>Ta demande n'a pas été acceptée</h1>
             <p>Tu peux toujours regarder et suivre les projets. Si c'est une erreur, parles-en à ${admin}.</p>`
         : html`<h1>Ta demande est envoyée</h1>
-            <p>Il reste à ${admin} de l'accepter. Reviens ensuite ici pour ajouter ton projet, sans te reconnecter.</p>`
+            <p>Il reste à ${admin} de l'accepter. Reviens ensuite ici pour ajouter ton projet, sans te reconnecter.</p>
+            ${alertsButton(pushKey, "/connexion/alertes", "Me prévenir quand c'est accepté", "Tu recevras une notification ici dès que ta demande sera acceptée.")}`
     }
     <a class="button" href="/">Voir les projets</a>
     <p class="hint">Compte Google : ${person.email}</p>
@@ -245,7 +251,7 @@ export function peoplePage(options: { people: Person[]; pushKey: string; now: nu
   return html`<section class="narrow wide">
     <h1>Personnes</h1>
     <p>Seules les personnes que tu acceptes peuvent ajouter des projets.</p>
-    <div id="request-alerts" data-push-key="${pushKey}"></div>
+    ${alertsButton(pushKey, "/personnes/alertes", "Me prévenir des demandes", "Tu recevras une notification ici à la prochaine demande.")}
     ${group("Demandes", "waiting", (person) => html`<div class="choices">${act(person, "accepter", "Accepter", "button")}${act(person, "refuser", "Refuser", "button quiet")}</div>`, "Aucune demande en attente.")}
     ${group("Acceptées", "accepted", (person) => (person.admin ? html`<span>Admin</span>` : act(person, "refuser", "Retirer l'accès", "link")))}
     ${group("Refusées", "refused", (person) => act(person, "accepter", "Accepter", "link"))}
@@ -253,7 +259,7 @@ export function peoplePage(options: { people: Person[]; pushKey: string; now: nu
   </section>`;
 }
 
-type FieldOptions = { hint?: string; optional?: boolean; attributes?: string; textarea?: boolean };
+type FieldOptions = { hint?: string; optional?: boolean; attributes?: string; textarea?: boolean; status?: boolean };
 
 function field(name: string, label: string, value: string, error: string | undefined, options: FieldOptions): Markup {
   const describedBy = [error ? `${name}-erreur` : "", options.hint ? `${name}-aide` : ""].filter(Boolean).join(" ");
@@ -265,6 +271,7 @@ function field(name: string, label: string, value: string, error: string | undef
       ${options.textarea ? html`<textarea ${attributes}>${value}</textarea>` : html`<input ${attributes} value="${value}">`}
       <p class="error" id="${name}-erreur" role="alert" ${error ? "" : "hidden"}>${error ?? ""}</p>
       ${options.hint ? html`<p class="hint" id="${name}-aide">${options.hint}</p>` : ""}
+      ${options.status ? html`<p class="hint" id="${name}-etat" role="status"></p>` : ""}
     </div>`;
 }
 
@@ -287,6 +294,12 @@ export function projectForm(options: {
           attributes: `inputmode="url" autocomplete="off" spellcheck="false" maxlength="2000" required placeholder="https://mon-projet.vercel.app" ${project ? "" : "autofocus"}`,
           hint: "Un site, un artefact Claude partagé, un dépôt. Le projet reste hébergé où il est.",
         })}
+        ${input("codeUrl", "Dépôt du code", {
+          optional: true,
+          status: true,
+          attributes: 'inputmode="url" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="https://github.com/toi/mon-projet"',
+          hint: "Un dépôt public, pour que les autres puissent récupérer l'app et la lancer eux-mêmes. Utile si l'adresse mène à une démo.",
+        })}
         ${input("title", "Titre", { attributes: 'maxlength="80" required autocomplete="off"' })}
         ${input("description", "En une phrase", {
           textarea: true,
@@ -299,10 +312,6 @@ export function projectForm(options: {
           optional: true,
           attributes: 'maxlength="120" autocomplete="off"',
           hint: "Les prénoms des autres, si vous étiez plusieurs.",
-        })}
-        ${input("codeUrl", "Lien vers le code", {
-          optional: true,
-          attributes: 'inputmode="url" maxlength="2000" autocomplete="off" spellcheck="false"',
         })}
         <button class="button">${project ? "Enregistrer" : "Ajouter le projet"}</button>
       </form>

@@ -94,7 +94,7 @@ for (const shot of $$("[data-pending]")) {
 
 const form = $("#project-form");
 if (form) {
-  const { url, title, description } = form.elements;
+  const { url, codeUrl, title, description } = form.elements;
   const preview = $("#preview");
   const shot = $(".shot", preview);
   const status = $("#preview-status");
@@ -115,12 +115,26 @@ if (form) {
     field.value = value;
     suggested[field.name] = value;
   };
-  const showError = (message) => {
-    const error = $("#url-erreur");
+  const showError = (message, field = url) => {
+    const error = $(`#${field.name}-erreur`);
     error.textContent = message;
     error.hidden = !message;
-    if (message) url.setAttribute("aria-invalid", "true");
-    else url.removeAttribute("aria-invalid");
+    if (message) field.setAttribute("aria-invalid", "true");
+    else field.removeAttribute("aria-invalid");
+  };
+
+  const checkCode = async () => {
+    const note = $("#codeUrl-etat");
+    const value = codeUrl.value.trim();
+    showError("", codeUrl);
+    note.textContent = value ? "On vérifie que les autres peuvent l'ouvrir…" : "";
+    if (!value) return;
+    const result = await fetch("/depot", { method: "POST", body: new URLSearchParams({ url: value }) }).then((reply) => reply.json(), () => ({}));
+    if (codeUrl.value.trim() !== value) return;
+    if (result.error) showError(result.error, codeUrl);
+    if (result.ouvert) note.textContent = "Tout le monde peut ouvrir ce dépôt.";
+    else if (result.ouvert === false) note.textContent = "On n'a pas pu ouvrir ce dépôt. S'il est privé, rends-le public, sinon les autres tomberont sur une erreur.";
+    else note.textContent = "";
   };
 
   const read = async () => {
@@ -162,6 +176,7 @@ if (form) {
     }
   };
 
+  codeUrl.addEventListener("change", checkCode);
   url.addEventListener("change", read);
   url.addEventListener("paste", () => setTimeout(read));
   title.addEventListener("input", render);

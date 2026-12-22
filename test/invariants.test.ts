@@ -49,6 +49,7 @@ test("addresses typed by visitors are only opened through the guard", () => {
 
 test("a new address that changes something is closed to people who may not use it", async () => {
   const OPEN = ["/quitter", "/abonnements", "/abonnements/liste"];
+  const FOR_PEOPLE_WHO_WAIT = ["/connexion/alertes"];
   const PUBLIC_PROJECT_PAGES = ["GET /projet/1/etat"];
   const shotsDir = mkdtempSync(join(tmpdir(), "noodle-"));
   const store = openStore(":memory:");
@@ -86,6 +87,7 @@ test("a new address that changes something is closed to people who may not use i
   for (const { method, path } of routes) {
     for (const [who, cookie] of Object.entries(outsiders)) {
       if (method === "GET" || OPEN.includes(path)) continue;
+      if (who === "person who waits" && FOR_PEOPLE_WHO_WAIT.includes(path)) continue;
       const reply = await send(method, path, cookie);
       const refused = reply.status === 403 || reply.status === 404 || reply.headers.get("location")?.startsWith("/connexion");
       assert.ok(refused, `${method} ${path} answers ${reply.status} to a ${who}: check c.get("session") first, or add it to OPEN if everybody may use it.`);

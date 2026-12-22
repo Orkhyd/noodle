@@ -63,7 +63,8 @@ export function createApp(options: {
 
   const cookieKey = createHmac("sha256", store.secret()).update("google").digest("hex");
   const isAdmin = (member: Member) => config.adminEmail !== "" && member.googleId !== null && member.email === config.adminEmail;
-  const adminName = () => store.memberByEmail(config.adminEmail)?.name ?? "";
+  const adminMember = () => store.members().find(isAdmin);
+  const adminName = () => adminMember()?.name ?? "";
   const shotPath = (id: number) => join(config.shotsDir, `${id}.jpg`);
   let stopped = false;
 
@@ -129,10 +130,28 @@ export function createApp(options: {
 
   const announceRequest = (member: Member) =>
     void deliver(
-      store.requestDevices(config.adminEmail),
+      store.alertDevices(adminMember()?.id ?? 0),
       { title: `${member.fullName} veut rejoindre ${config.siteName}`, body: member.email, url: "/personnes", tag: `demande-${member.id}` },
       () => store.member(member.id)?.status === "waiting",
     ).catch((error) => console.error(`The admin was not told about request ${member.id}`, error));
+
+  const announceAcceptance = (id: number) =>
+    void deliver(
+      store.alertDevices(id),
+      { title: `${config.siteName} : ta demande est acceptée`, body: "Tu peux maintenant ajouter ton projet.", url: "/ajouter", tag: `acceptee-${id}` },
+      () => store.member(id)?.status === "accepted",
+    )
+      .then((done) => done && store.stopAlertsOf(id))
+      .catch((error) => console.error(`Person ${id} was not told about being accepted`, error));
+
+  async function switchAlerts(c: Context<Env>, memberId: number) {
+    const body = await c.req.parseBody();
+    const device = readDevice(body);
+    if (!device) return c.json({ error: "Les notifications de ce navigateur ne sont pas prises en charge." }, 400);
+    if (body.suivre !== "oui") store.stopAlerts(device.endpoint);
+    else if (!store.alert(device, memberId, now())) return c.json({ error: "Trop de navigateurs sont déjà abonnés." }, 503);
+    return c.json({ projets: store.followedBy(device.endpoint), alertes: store.alerted(device.endpoint) });
+  }
 
   const app = new Hono<Env>();
   const isHttps = (c: Context) =>
@@ -251,7 +270,7 @@ export function createApp(options: {
     const next = nextPage(c.req.query("suite"));
     if (c.get("session")) return c.redirect(next);
     const person = c.get("person");
-    if (person) return page(c, "Ta demande", decisionPage({ person, adminName: adminName() }));
+    if (person) return page(c, "Ta demande", decisionPage({ person, adminName: adminName(), pushKey }));
     return page(c, "Se connecter", signInPage({ next, adminName: adminName() }));
   });
 
@@ -285,6 +304,13 @@ export function createApp(options: {
     if (!known && !admin) announceRequest(member);
     await setSignedCookie(c, "session", String(member.id), cookieKey, cookieOptions(c));
     return c.redirect(member.status === "accepted" ? nextPage(next) : "/connexion");
+  });
+
+  app.post("/connexion/alertes", (c) => {
+    const person = c.get("person");
+    if (c.get("session")) return c.json({ error: "Ta demande est déjà acceptée. Recharge la page." }, 409);
+    if (person?.status !== "waiting") return c.json({ error: "Reconnecte-toi, puis réessaie." }, 403);
+    return switchAlerts(c, person.id);
   });
 
   app.post("/quitter", (c) => {
@@ -354,6 +380,13 @@ export function createApp(options: {
       description: result?.description ?? "",
       image: result ? `data:image/jpeg;base64,${result.image.toString("base64")}` : null,
     });
+  });
+
+  app.post("/depot", async (c) => {
+    if (!c.get("session")) return c.json({ error: "Reconnecte-toi pour vérifier ce dépôt." }, 403);
+    const link = parseLink(String((await c.req.parseBody()).url ?? ""));
+    if (!link.ok) return c.json({ error: link.error }, 400);
+    return c.json({ ouvert: (await visit(link.url, { fresh: true }).catch(() => null)) !== null });
   });
 
   // --- One project -------------------------------------------------------------------------------
@@ -462,12 +495,12 @@ export function createApp(options: {
     if (!project) return c.json({ error: "Ce projet a été retiré." }, 404);
     if (body.suivre !== "oui") store.unfollow(device.endpoint, project.id);
     else if (!store.follow(device, project.id, now())) return c.json({ error: "Trop de navigateurs sont déjà abonnés." }, 503);
-    return c.json({ projets: store.followedBy(device.endpoint), demandes: store.alertedToRequests(device.endpoint) });
+    return c.json({ projets: store.followedBy(device.endpoint), alertes: store.alerted(device.endpoint) });
   });
 
   app.post("/abonnements/liste", async (c) => {
     const endpoint = String((await c.req.parseBody()).endpoint);
-    return c.json({ projets: store.followedBy(endpoint), demandes: store.alertedToRequests(endpoint) });
+    return c.json({ projets: store.followedBy(endpoint), alertes: store.alerted(endpoint) });
   });
 
   app.get("/personnes", (c) => {
@@ -483,19 +516,14 @@ export function createApp(options: {
       const member = c.get("session")?.admin ? store.member(Number(c.req.param("id"))) : undefined;
       if (!member || isAdmin(member)) return notFound(c);
       store.decide(member.id, status);
+      if (status === "accepted") announceAcceptance(member.id);
       return c.redirect("/personnes", 303);
     });
   }
 
-  app.post("/personnes/alertes", async (c) => {
+  app.post("/personnes/alertes", (c) => {
     const session = c.get("session");
-    if (!session?.admin) return notFound(c);
-    const body = await c.req.parseBody();
-    const device = readDevice(body);
-    if (!device) return c.json({ error: "Les notifications de ce navigateur ne sont pas prises en charge." }, 400);
-    if (body.suivre !== "oui") store.stopRequestAlerts(device.endpoint);
-    else if (!store.alertRequests(device, session.id, now())) return c.json({ error: "Trop de navigateurs sont déjà abonnés." }, 503);
-    return c.json({ projets: store.followedBy(device.endpoint), demandes: store.alertedToRequests(device.endpoint) });
+    return session?.admin ? switchAlerts(c, session.id) : notFound(c);
   });
 
   app.notFound((c) => notFound(c as Context<Env>));
@@ -506,6 +534,9 @@ export function createApp(options: {
     resume: () => {
       for (const project of store.pendingShots()) startShot(project.id);
       for (const version of store.versionsToNotify()) startNotifying(version.id);
+      for (const member of store.members()) {
+        if (member.status === "accepted" && !isAdmin(member) && store.alertDevices(member.id).length) announceAcceptance(member.id);
+      }
     },
     /** Call before closing the store. */
     stop: () => {
