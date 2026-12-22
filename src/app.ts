@@ -270,7 +270,7 @@ export function createApp(options: {
   const page = (c: Context<Env>, title: string, body: Parameters<typeof layout>[2]["body"], status: 200 | 400 | 404 | 413 | 503 = 200) =>
     c.html(
       layout(
-        { name: config.siteName, className: config.className },
+        { name: config.siteName, className: config.className, url: config.siteUrl },
         { person: c.get("person"), session: c.get("session"), waiting: c.get("session")?.admin ? store.countWaiting() : 0 },
         { title, path: c.req.path, body },
       ),

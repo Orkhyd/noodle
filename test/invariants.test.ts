@@ -133,6 +133,21 @@ test("the bars of a phone take the colour of the page", () => {
   }
 });
 
+test("a link to the site shows a card on Discord", () => {
+  const views = read("src/views.ts");
+  const content = (key: string) => [...views.matchAll(new RegExp(`<meta (?:name|property)="${key}"[^>]* content="([^"]*)"`, "g"))].map(([, value = ""]) => value);
+  assert.equal(content("theme-color").at(-1), "#f58021", "src/views.ts: the orange theme-color comes last, without media. Discord takes the last one for the edge of the card, browsers the first one that fits.");
+  assert.deepEqual(content("twitter:card"), ["summary_large_image"], "src/views.ts: without this tag, Discord shows the picture as a thumbnail.");
+  for (const [key, bytes] of [["og:title", 70], ["og:description", 350]] as const) {
+    const [text = ""] = content(key);
+    assert.ok(text && Buffer.byteLength(text) <= bytes, `src/views.ts: ${key} must hold in ${bytes} bytes, Discord cuts the rest.`);
+  }
+  const [address = ""] = content("og:image");
+  assert.match(address, /^\$\{site\.url\}\/embed\.png\?v=\d+$/, "src/views.ts: og:image needs the full address of public/embed.png.");
+  const picture = readFileSync(join(root, "public/embed.png"));
+  assert.deepEqual([picture.readUInt32BE(16), picture.readUInt32BE(20)].map(String), [...content("og:image:width"), ...content("og:image:height")], "public/embed.png does not have the size given in src/views.ts.");
+});
+
 test("tests delete their folders patiently", () => {
   for (const file of filesIn("test", ".ts")) {
     for (const [call] of read(file).matchAll(/^\s*rmSync\(.*$/gm)) {

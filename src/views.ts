@@ -8,7 +8,7 @@ import { countTags, SUGGESTED, tagsOf } from "./tags.ts";
 type Markup = ReturnType<typeof html>;
 export type Session = Pick<Member, "id" | "name"> & { admin: boolean };
 export type Viewer = { person: Member | null; session: Session | null; waiting: number };
-export type Site = { name: string; className: string };
+export type Site = { name: string; className: string; url: string };
 export type FieldErrors = Partial<Record<keyof ProjectInput | "image", string>>;
 
 const SHOWN_TAGS = 12;
@@ -40,6 +40,15 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#121214">
+  <meta name="theme-color" content="#f58021">
+  <meta property="og:site_name" content="${site.name}">
+  <meta property="og:title" content="Les projets de la classe">
+  <meta property="og:description" content="Sites, jeux, applis : regarde ce que les autres ont fait. Pour ajouter ton projet, une adresse suffit.">
+  <meta property="og:image" content="${site.url}/embed.png?v=1">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Le mot noodle, un bol renversé sur le n. Ses nouilles tombent dans une soupe où flottent un site, une manette et un téléphone.">
+  <meta name="twitter:card" content="summary_large_image">
   <title>${page.title ? `${page.title} · ${site.name}` : site.name}</title>
   <link rel="icon" href="/favicon.svg?v=3" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon-192.png?v=3">
