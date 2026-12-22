@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Identity } from "./google.ts";
+import type { MediaInfo } from "./media.ts";
 
 export type Status = "waiting" | "accepted" | "refused";
 export type Member = { id: number; name: string; fullName: string; email: string; status: Status; googleId: string | null; createdAt: number };
@@ -19,6 +20,7 @@ export type Project = {
   /** When the current preview was taken; null while there is none. */
   shotAt: number | null;
   shotPending: number;
+  media: MediaInfo[];
 };
 
 /** A big update announced by the author of a project. */
@@ -35,7 +37,7 @@ export type Store = ReturnType<typeof openStore>;
 const SELECT = `
   SELECT p.id, p.url, p.title, p.description, p.made_with AS madeWith, p.partners, p.code_url AS codeUrl,
          p.member_id AS memberId, m.name AS author, p.created_at AS createdAt,
-         p.shot_at AS shotAt, p.shot_pending AS shotPending
+         p.shot_at AS shotAt, p.shot_pending AS shotPending, p.media
   FROM projects p JOIN members m ON m.id = p.member_id`;
 
 const MEMBERS = "SELECT id, name, full_name AS fullName, email, status, google_id AS googleId, created_at AS createdAt FROM members";
@@ -83,7 +85,8 @@ export function openStore(path: string) {
       member_id INTEGER NOT NULL REFERENCES members(id),
       created_at INTEGER NOT NULL,
       shot_at INTEGER,
-      shot_pending INTEGER NOT NULL DEFAULT 1
+      shot_pending INTEGER NOT NULL DEFAULT 1,
+      media TEXT NOT NULL DEFAULT '[]'
     );
     CREATE TABLE IF NOT EXISTS versions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -111,8 +114,12 @@ export function openStore(path: string) {
     );
   `);
 
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name = 'media'").get()) {
+    db.exec("ALTER TABLE projects ADD COLUMN media TEXT NOT NULL DEFAULT '[]'");
+  }
+
   const read = (where: string, ...values: (string | number)[]) =>
-    db.prepare(`${SELECT} ${where}`).all(...values) as unknown as Project[];
+    db.prepare(`${SELECT} ${where}`).all(...values).map((row) => ({ ...row, media: JSON.parse(String(row.media)) })) as unknown as Project[];
 
   const readVersions = (where: string, ...values: number[]) =>
     db.prepare(`${VERSIONS} ${where}`).all(...values) as unknown as Version[];
@@ -274,8 +281,12 @@ export function openStore(path: string) {
       db.prepare("UPDATE projects SET shot_pending = 1 WHERE id = ?").run(id);
     },
     /** `at` is null when the site could not be captured: the previous preview, if any, is kept. */
-    shotDone(id: number, at: number | null) {
-      db.prepare("UPDATE projects SET shot_pending = 0, shot_at = COALESCE(?, shot_at) WHERE id = ?").run(at, id);
+    shotDone(id: number, at: number | null, media: MediaInfo[] = []) {
+      db.prepare("UPDATE projects SET shot_pending = 0, shot_at = COALESCE(?1, shot_at), media = IIF(?1 IS NULL, media, ?2) WHERE id = ?3").run(
+        at,
+        JSON.stringify(media.map(({ type, video }) => ({ type, video }))),
+        id,
+      );
     },
     close: () => db.close(),
   };

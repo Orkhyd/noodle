@@ -11,6 +11,7 @@ export type FieldErrors = Partial<Record<keyof ProjectInput, string>>;
 
 const KINDS: Record<Kind, { one: string; many: string }> = {
   site: { one: "Site", many: "Sites" },
+  game: { one: "Jeu", many: "Jeux" },
   artifact: { one: "Artefact Claude", many: "Artefacts Claude" },
   code: { one: "Dépôt de code", many: "Dépôts de code" },
 };
@@ -71,6 +72,8 @@ function shot(project: { id: number; title: string; shotAt: number | null; shotP
   </div>`;
 }
 
+export const slidesOf = (project: Project) => project.media.map(({ video }, index) => ({ src: `/apercus/${project.id}/${index}?v=${project.shotAt}`, video }));
+
 function versionLine(version: Version, now: number): Markup {
   return html`<p><strong>${versionLabel(version.name)}</strong>, <time datetime="${new Date(version.createdAt).toISOString()}">${shortDate(version.createdAt, now)}</time></p>
     <p class="changes">${version.changes}</p>`;
@@ -80,7 +83,7 @@ function card(project: Project, now: number, options: { sticker: string; version
   const [latest, ...older] = options.versions;
   const kind = kindOf(project.url);
   const words = [project.title, project.description, project.author, project.partners, project.madeWith, domainOf(project.url)];
-  return html`<li class="card" id="projet-${project.id}" data-kind="${kind}" data-words="${words.join(" ")}">
+  return html`<li class="card" id="projet-${project.id}" data-kind="${kind}" data-words="${words.join(" ")}" data-media="${JSON.stringify(slidesOf(project))}">
     ${shot(project)}
     ${options.sticker ? html`<span class="sticker">${options.sticker}</span>` : ""}
     <h3><a class="visit" href="${project.url}" target="_blank" rel="noopener">${project.title}</a></h3>
@@ -172,7 +175,7 @@ export function gallery(options: {
         counts.size > 1
           ? html`<div class="kinds" role="group" aria-label="Type de projet">
               <button type="button" data-kind-filter="" aria-pressed="true">Tout</button>
-              ${(["site", "artifact", "code"] as const)
+              ${(["site", "game", "artifact", "code"] as const)
                 .filter((kind) => counts.has(kind))
                 .map((kind) => html`<button type="button" data-kind-filter="${kind}" aria-pressed="false">${KINDS[kind].many} <span>${counts.get(kind)}</span></button>`)}
             </div>`

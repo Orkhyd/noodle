@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { kindOf, parseLink } from "../src/links.ts";
+import { chooseMedia, videoOf } from "../src/media.ts";
 
 const url = (input: string) => {
   const link = parseLink(input);
@@ -38,4 +39,31 @@ test("kinds", () => {
   assert.equal(kindOf("https://github.com/a/b"), "code");
   assert.equal(kindOf("https://a.github.io/b"), "site");
   assert.equal(kindOf("https://notclaude.site"), "site");
+});
+
+test("games are recognised", () => {
+  assert.equal(kindOf("https://zoe.itch.io/mon-jeu"), "game");
+  for (const other of ["https://itch.io/jam/x", "https://fauxitch.io/jeu", "https://a.fr/?x=.itch.io"]) assert.equal(kindOf(other), "site", other);
+});
+
+test("only videos from YouTube and Vimeo are played", () => {
+  assert.equal(videoOf("https://www.youtube.com/embed/osJkXuMBsJ0"), "youtube/osJkXuMBsJ0");
+  assert.equal(videoOf("https://www.youtube-nocookie.com/embed/osJkXuMBsJ0?rel=0"), "youtube/osJkXuMBsJ0");
+  assert.equal(videoOf("https://player.vimeo.com/video/76979871?h=1"), "vimeo/76979871");
+  for (const other of ["", "https://pirate.fr/embed/osJkXuMBsJ0", "https://www.youtube.com.pirate.fr/embed/osJkXuMBsJ0", 'https://www.youtube.com/embed/"><script>', "https://www.youtube.com/embed/../../redirect"]) {
+    assert.equal(videoOf(other), "", other);
+  }
+});
+
+test("a game shows its video first, then its pictures", () => {
+  const picture = (name: string) => `https://img.itch.zone/x/original/${name}.png`;
+  const images = ["a", "b", "a"].map(picture);
+  assert.deepEqual(chooseMedia({ images: [...images, "https://pirate.fr/x.png", "http://192.168.1.1/"], videos: [], cover: "" }), [
+    { image: picture("a"), video: "" },
+    { image: picture("b"), video: "" },
+  ]);
+  const [first, second] = chooseMedia({ images, videos: ["https://itch.io/embed/1", "https://www.youtube.com/embed/osJkXuMBsJ0"], cover: "" });
+  assert.deepEqual([first, second], [{ image: "https://i.ytimg.com/vi/osJkXuMBsJ0/hqdefault.jpg", video: "youtube/osJkXuMBsJ0" }, { image: picture("a"), video: "" }]);
+  assert.equal(chooseMedia({ images: [], videos: ["https://player.vimeo.com/video/76979871"], cover: picture("cover") })[0]?.image, picture("cover"));
+  assert.equal(chooseMedia({ images: Array.from({ length: 30 }, (_, i) => picture(String(i))), videos: [], cover: "" }).length, 8);
 });

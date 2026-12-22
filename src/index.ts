@@ -43,6 +43,7 @@ const pushKeys = JSON.parse(store.setting("push", () => JSON.stringify(newPushKe
 const { app, resume, stop } = createApp({
   store,
   visit: visitor.visit,
+  opens: visitor.opens,
   signIn,
   push: createPush({ ...pushKeys, contact: env.PUBLIC_URL?.trim() || "https://example.com" }),
   pushKey: pushKeys.publicKey,

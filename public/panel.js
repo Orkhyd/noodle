@@ -1,5 +1,6 @@
 // The selected project: a large preview beside the list, on a backdrop made of its own colours.
 import { followControl } from "/follow.js";
+import { carousel } from "/carousel.js";
 import { calm, fullscreen } from "/gl.js";
 
 const cards = [...document.querySelectorAll(".cards .card")];
@@ -84,7 +85,8 @@ function start() {
     const image = card.querySelector(".shot img");
     const site = { href: link.href, target: "_blank", rel: "noopener" };
 
-    const screen = make("div", image ? "screen" : "screen bare");
+    const media = JSON.parse(card.dataset.media);
+    const screen = make("div", image || media.length ? "screen" : "screen bare");
     const picture = make("a", "picture", { ...site, tabIndex: -1 });
     if (image) {
       picture.append(make("img", "", { src: image.src, alt: `Aperçu de ${link.textContent}` }));
@@ -99,8 +101,8 @@ function start() {
       picture.append(make("strong", "", { textContent: link.textContent }), make("span", "", { textContent: pending ? "Aperçu en cours…" : "Ce site ne permet pas d'aperçu. Ouvre-le pour le voir." }));
       target.splice(0, 3, ...paletteOf(getComputedStyle(card.querySelector(".shot")).getPropertyValue("--tint"), pen));
     }
-    const scroller = make("div", "scroller");
-    scroller.append(picture);
+    const scroller = media.length ? carousel(media, link.textContent) : make("div", "scroller");
+    if (!media.length) scroller.append(picture);
     screen.append(make("p", "address", { textContent: card.querySelector(".domain").textContent }), scroller);
     stage.querySelector(".screen")?.remove();
     stage.append(screen);
@@ -108,16 +110,19 @@ function start() {
     const words = make("div", "words");
     const title = make("h2", "", { textContent: link.textContent });
     words.append(title, ...[".description", ".meta"].map((part) => card.querySelector(part)?.cloneNode(true)).filter(Boolean));
-    const actions = make("p", "actions");
+    const actions = make("div", "actions");
+    const buttons = make("p", "buttons");
+    const links = make("p", "links");
+    actions.append(buttons, links);
     const { button, note } = followControl(card.id, link.textContent);
-    actions.append(make("a", "button", { ...site, textContent: card.dataset.kind === "code" ? "Voir le code" : "Ouvrir le site" }));
+    buttons.append(make("a", "button", { ...site, textContent: { code: "Voir le code", game: "Voir le jeu" }[card.dataset.kind] ?? "Ouvrir le site" }));
     const code = card.querySelector(".extras .code")?.cloneNode(true);
     if (code) {
       code.className = "button quiet";
-      actions.append(code);
+      buttons.append(code);
     }
-    actions.append(button);
-    for (const extra of card.querySelectorAll(".extras a:not(.code)")) actions.append(extra.cloneNode(true));
+    buttons.append(button);
+    for (const extra of card.querySelectorAll(".extras a:not(.code)")) links.append(extra.cloneNode(true));
     const side = make("div", "side");
     side.append(actions, note);
     const versions = card.querySelector(".versions")?.cloneNode(true);

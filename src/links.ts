@@ -1,7 +1,7 @@
 import { isIP } from "node:net";
 import { isPublicIPv4 } from "./guard.ts";
 
-export type Kind = "site" | "artifact" | "code";
+export type Kind = "site" | "game" | "artifact" | "code";
 
 export type ParsedLink = { ok: true; url: string } | { ok: false; error: string };
 
@@ -50,6 +50,7 @@ export function kindOf(link: string): Kind {
   const host = hostname.replace(/^www\./, "");
   if (host === "claude.site" || host.endsWith(".claude.site")) return "artifact";
   if (host === "claude.ai" && /\/artifacts?\//.test(pathname)) return "artifact";
+  if (host.endsWith(".itch.io")) return "game";
   if (["github.com", "gitlab.com", "codeberg.org", "bitbucket.org"].includes(host)) return "code";
   return "site";
 }

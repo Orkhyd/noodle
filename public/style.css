@@ -158,6 +158,24 @@ body:has(.cards) .top { padding: 18px 12px; }
 .screen { position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; border-radius: 12px; background: #fff; color: #121214; box-shadow: 0 1px 2px #0000002e, 0 24px 60px -12px #00000059; }
 .address { padding: 8px 14px; border-bottom: 1px solid #e2e2e5; font-size: 0.85rem; text-align: center; }
 .scroller { overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.carousel { position: relative; min-height: 0; background: #121214; }
+.slides { display: flex; height: 100%; overflow: auto hidden; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scrollbar-width: none; }
+.slides:focus-visible { outline-offset: -4px; }
+.slide { position: relative; flex: 0 0 100%; height: 100%; scroll-snap-align: start; scroll-snap-stop: always; }
+.slide img, .slide iframe { display: block; width: 100%; height: 100%; border: 0; object-fit: contain; }
+.slide img:has(+ .play) { object-fit: cover; }
+.carousel:has(iframe) .count { display: none; }
+.arrow, .play { position: absolute; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; background: #121214c4; color: #fff; }
+.arrow:hover, .play:hover { background: #121214; }
+.arrow:focus-visible, .play:focus-visible { outline-color: #fff; border-radius: 50%; }
+.arrow { top: 50%; width: 40px; height: 40px; translate: 0 -50%; }
+.arrow.back { left: 12px; }
+.arrow.next { right: 12px; }
+.arrow::before { content: ""; width: 10px; height: 10px; border: solid currentColor; border-width: 2px 2px 0 0; rotate: 45deg; translate: -2px 0; }
+.arrow.back::before { rotate: 225deg; translate: 2px 0; }
+.play { inset: 0; width: 76px; height: 76px; margin: auto; }
+.play::before { content: ""; margin-left: 6px; border: solid transparent; border-width: 14px 0 14px 23px; border-left-color: currentColor; }
+.count { position: absolute; right: 12px; bottom: 12px; padding: 2px 9px; border-radius: 6px; background: #121214c4; color: #fff; font-size: 0.8rem; font-variant-numeric: tabular-nums; pointer-events: none; }
 .picture { display: block; min-height: 100%; text-decoration: none; }
 .picture img { display: block; width: 100%; }
 .picture:has(strong) { display: grid; place-content: center; gap: 12px; padding: clamp(24px, 4vw, 48px); text-align: center; }
@@ -175,17 +193,19 @@ body:has(.cards) .top { padding: 18px 12px; }
 .versions details { overflow: auto; max-height: 26vh; }
 .versions details p:not(.changes) { margin-top: 10px; }
 .changes { max-width: 70ch; white-space: pre-line; }
-.actions { display: flex; flex-direction: row-reverse; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding-top: 2px; }
-.actions .button + .button { margin-right: -8px; }
+.actions { display: flex; flex-direction: column; gap: 12px; padding-top: 2px; }
+.buttons, .links { display: flex; flex-direction: row-reverse; flex-wrap: wrap; gap: 10px; align-items: center; }
+.links { gap: 6px 18px; }
+.links:empty { display: none; }
 .follow-note { margin-top: 10px; color: var(--muted); }
 .follow-note:empty { display: none; }
 
 @media (min-width: 900.02px) {
   body:has(.cards) { padding-right: calc(58vw + 16px); }
   .actions [data-search] { display: none; }
-  .side { grid-area: 1 / 2; max-width: clamp(16rem, 26vw, 24rem); }
+  .side { grid-area: 1 / 2; max-width: clamp(16rem, 30vw, 24rem); }
   .about .versions { grid-column: 1 / -1; }
-  .follow-note { text-align: right; text-wrap: balance; }
+  .side .follow-note { text-align: right; text-wrap: balance; }
   #panel:not([hidden]) { position: fixed; inset: 14px 14px 14px auto; display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 20px; width: calc(58vw - 14px); }
   .screen { width: 84%; aspect-ratio: 16 / 10.6; max-height: 88%; }
   .about { padding: 0 8px 14px; }
@@ -203,8 +223,7 @@ body:has(.cards) .top { padding: 18px 12px; }
   .about { grid-template-columns: minmax(0, 1fr); margin-top: 14px; }
   .about h2, .about .meta { display: none; }
   .about .description { margin: 0; }
-  .actions { flex-direction: row; }
-  .actions .button + .button { margin: 0 0 0 -8px; }
+  .buttons, .links { flex-direction: row; }
   .actions .quiet { background: var(--bg); }
   .words:not(:has(.description)) + .versions { margin-top: 0; padding-top: 0; border: 0; }
 }

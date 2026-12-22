@@ -1,12 +1,15 @@
 # Noodle
 
-One page where a class puts its projects: websites, Claude artifacts, code repositories. Projects stay
+One page where a class puts its projects: websites, games, Claude artifacts, code repositories. Projects stay
 hosted wherever they are; Noodle keeps the link, a short description and a picture of the site.
 
 - **Browsing is open** to anyone who has the address. The page asks search engines not to index it.
 - **Adding needs an accepted account.** People sign in with Google. The first time, they wait until the admin
-  accepts them on the "Personnes" page, and the admin can remove their access there at any time. The site shows
-  first names only; full names and addresses are for the admin.
+  accepts them on the "Personnes" page, and the admin can remove their access there at any time. Both sides can
+  ask for a notification: the admin for new requests, the person waiting for the answer. The site shows first
+  names only; full names and addresses are for the admin.
+- **The code can come with the demo.** A project has a field for its repository, shown as "Voir le code". The
+  form warns when the repository cannot be opened by everyone.
 - **What is new** is marked for each visitor, compared with their previous visit.
 - **Big versions are announced** by the author of a project. Anyone can follow a project, without signing
   in: their browser then gets a notification for each version, even when the site is closed.
@@ -70,6 +73,10 @@ everybody has to follow again.
 When a link is added, the server opens it in Chromium and takes a picture. That browser runs inside the
 network that hosts the app and opens addresses typed by other people, so all its traffic goes through
 `src/guard.ts`, which only connects to public IPv4 addresses. Keep it that way when changing `src/browser.ts`.
+
+For a game on itch.io (`*.itch.io`), it also copies the screenshots of the page, up to 8, animated ones included,
+and the picture of the trailer. The trailer itself stays on YouTube or Vimeo, and only loads when someone plays it.
+"Refaire l'aperçu" fetches them again.
 
 Some sites turn automated browsers away. claude.ai does, so artifacts show their title on a coloured
 card instead of a picture.

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -31,11 +31,12 @@ function setup() {
     rmSync(shotsDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   });
   const clock = { now: Date.parse("2026-12-22T10:00:00+01:00") };
-  const web: { reply: Visit | null | Promise<Visit | null> } = { reply: { title: "Titre lu", description: "Phrase lue", image: Buffer.from("jpeg") } };
+  const web: { reply: Visit | null | Promise<Visit | null> } = { reply: { title: "Titre lu", description: "Phrase lue", image: Buffer.from("jpeg"), media: [] } };
   const phone: { sent: (Message & { to: string })[]; answers: Delivery[] } = { sent: [], answers: [] };
   const options = {
     store,
     visit: async () => web.reply,
+    opens: async () => (await web.reply) !== null,
     signIn: pretendGoogle,
     push: async ({ endpoint }: Device, message: Message) => {
       const answer = phone.answers.shift() ?? "sent";
@@ -121,6 +122,37 @@ test("a project added by one person is shown to everybody, with its preview", as
   assert.match(page, /src="\/apercus\/1\?v=\d+"/);
   assert.doesNotMatch(page, /\/modifier/);
   assert.equal((await visitor().send("/apercus/1")).body, "jpeg");
+});
+
+test("the pictures and the video of a game are kept with it, replaced with it and removed with it", async () => {
+  const { visitor, store, web, shotsDir } = setup();
+  const zoe = visitor();
+  await zoe.join("Zoé");
+  const page = { title: "Jeu", description: "", image: Buffer.from("page") };
+  web.reply = { ...page, media: [{ image: Buffer.from("poster"), type: "jpg", video: "youtube/abc123def45" }, { image: Buffer.from("GIF8"), type: "gif", video: "" }] };
+  await zoe.send("/ajouter", { url: "zoe.itch.io/jeu", title: "Jeu" });
+  await zoe.send("/ajouter", { url: "zoe.itch.io/autre", title: "Autre" });
+  await settle();
+  assert.deepEqual(readdirSync(shotsDir).sort(), ["1-0.jpg", "1-1.gif", "1.jpg", "2-0.jpg", "2-1.gif", "2.jpg"]);
+
+  const at = store.project(1)?.shotAt;
+  const slides = [{ src: `/apercus/1/0?v=${at}`, video: "youtube/abc123def45" }, { src: `/apercus/1/1?v=${at}`, video: "" }];
+  assert.deepEqual(JSON.parse((await visitor().send("/projet/1/etat")).body).media, slides);
+  const home = (await visitor().send("/")).body;
+  assert.ok(home.includes(`data-kind="game"`) && home.includes(JSON.stringify(slides).replaceAll('"', "&quot;")));
+  assert.equal((await visitor().send("/apercus/1/1")).body, "GIF8");
+  for (const missing of ["/apercus/1/2", "/apercus/9/0"]) assert.equal((await visitor().send(missing)).status, 404);
+
+  web.reply = null;
+  await zoe.send("/projet/1/apercu", {});
+  await settle();
+  assert.equal(store.project(1)?.media.length, 2, "a failed capture keeps what was there");
+  web.reply = { ...page, media: [{ image: Buffer.from("new"), type: "jpg", video: "" }] };
+  await zoe.send("/projet/1/apercu", {});
+  await settle();
+  assert.deepEqual(readdirSync(shotsDir).filter((name) => name.startsWith("1")).sort(), ["1-0.jpg", "1.jpg"]);
+  await zoe.send("/projet/1/retirer", {});
+  assert.deepEqual(readdirSync(shotsDir).sort(), ["2-0.jpg", "2-1.gif", "2.jpg"]);
 });
 
 test("a site that cannot be captured is listed anyway", async () => {

@@ -85,6 +85,8 @@ for (const shot of $$("[data-pending]")) {
       return;
     }
     $(".shot-note", shot)?.remove();
+    const card = shot.closest(".card");
+    if (state.media.length) card.dataset.media = JSON.stringify(state.media);
     if (state.shotAt) showImage(shot, `/apercus/${id}?v=${state.shotAt}`);
   };
   setTimeout(check, 1500);

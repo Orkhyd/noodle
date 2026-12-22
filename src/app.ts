@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono } from "hono";
@@ -11,8 +11,9 @@ import type { Visitor } from "./browser.ts";
 import type { Device, Member, Project, ProjectInput, Store } from "./db.ts";
 import { newAttempt, type SignIn } from "./google.ts";
 import { domainOf, parseLink } from "./links.ts";
+import type { MediaInfo } from "./media.ts";
 import { type Message, type Push, readDevice } from "./push.ts";
-import { decisionPage, type FieldErrors, gallery, layout, messagePage, peoplePage, projectForm, type Session, signInPage, versionForm, versionLabel } from "./views.ts";
+import { decisionPage, type FieldErrors, gallery, layout, messagePage, peoplePage, projectForm, type Session, signInPage, slidesOf, versionForm, versionLabel } from "./views.ts";
 
 export type Config = {
   siteName: string;
@@ -49,6 +50,7 @@ function sameText(given: string, expected: string): boolean {
 export function createApp(options: {
   store: Store;
   visit: Visitor;
+  opens: (url: string) => Promise<boolean>;
   signIn: SignIn;
   push: Push;
   /** Public half of the key that signs the notifications. */
@@ -58,7 +60,7 @@ export function createApp(options: {
   /** Waits before trying again to reach a push service that did not answer. */
   retryAfter?: number[];
 }) {
-  const { store, visit, signIn, push, pushKey, config, now = Date.now, retryAfter = [10_000, 120_000] } = options;
+  const { store, visit, opens, signIn, push, pushKey, config, now = Date.now, retryAfter = [10_000, 120_000] } = options;
   mkdirSync(config.shotsDir, { recursive: true });
 
   const cookieKey = createHmac("sha256", store.secret()).update("google").digest("hex");
@@ -66,6 +68,12 @@ export function createApp(options: {
   const adminMember = () => store.members().find(isAdmin);
   const adminName = () => adminMember()?.name ?? "";
   const shotPath = (id: number) => join(config.shotsDir, `${id}.jpg`);
+  const mediaPath = (id: number, index: number, type: MediaInfo["type"]) => join(config.shotsDir, `${id}-${index}.${type}`);
+  async function removePictures(id: number, keep: string[] = []) {
+    const names = (await readdir(config.shotsDir)).filter((name) => /^\d+/.exec(name)?.[0] === String(id));
+    const paths = names.map((name) => join(config.shotsDir, name)).filter((path) => !keep.includes(path));
+    await Promise.all(paths.map((path) => rm(path, { force: true })));
+  }
   let stopped = false;
 
   async function takeShot(id: number, fresh: boolean): Promise<void> {
@@ -78,9 +86,14 @@ export function createApp(options: {
     const current = store.project(id);
     // Removed, or its address changed meanwhile: another capture is in charge.
     if (!current || current.url !== project.url) return;
-    if (result) await writeFile(shotPath(id), result.image);
+    if (result) {
+      const files = result.media.map(({ image, type }, index) => ({ path: mediaPath(id, index, type), image }));
+      await Promise.all([{ path: shotPath(id), image: result.image }, ...files].map(({ path, image }) => writeFile(path, image)));
+      await removePictures(id, [shotPath(id), ...files.map(({ path }) => path)]);
+    }
     if (stopped) return;
-    store.shotDone(id, result ? now() : null);
+    if (!store.project(id)) return removePictures(id);
+    store.shotDone(id, result ? now() : null, result?.media);
   }
   const startShot = (id: number, fresh = false) =>
     void takeShot(id, fresh).catch((error) => {
@@ -179,6 +192,7 @@ export function createApp(options: {
         baseUri: ["'none'"],
         formAction: ["'self'"],
         frameAncestors: ["'none'"],
+        frameSrc: ["https://www.youtube-nocookie.com", "https://player.vimeo.com"],
       },
       referrerPolicy: "strict-origin-when-cross-origin",
       strictTransportSecurity: false,
@@ -386,24 +400,31 @@ export function createApp(options: {
     if (!c.get("session")) return c.json({ error: "Reconnecte-toi pour vérifier ce dépôt." }, 403);
     const link = parseLink(String((await c.req.parseBody()).url ?? ""));
     if (!link.ok) return c.json({ error: link.error }, 400);
-    return c.json({ ouvert: (await visit(link.url, { fresh: true }).catch(() => null)) !== null });
+    return c.json({ ouvert: await opens(link.url).catch(() => false) });
   });
 
   // --- One project -------------------------------------------------------------------------------
 
-  app.get("/apercus/:id{[0-9]+}", async (c) => {
-    const image = await readFile(shotPath(Number(c.req.param("id")))).catch(() => null);
+  async function sendPicture(c: Context<Env>, path: string, type: "image/jpeg" | "image/gif") {
+    const image = await readFile(path).catch(() => null);
     if (!image) return c.notFound();
     return c.body(new Uint8Array(image), 200, {
-      "Content-Type": "image/jpeg",
+      "Content-Type": type,
       "Cache-Control": "public, max-age=31536000, immutable",
     });
+  }
+  app.get("/apercus/:id{[0-9]+}", (c) => sendPicture(c, shotPath(Number(c.req.param("id"))), "image/jpeg"));
+  app.get("/apercus/:id{[0-9]+}/:index{[0-9]+}", (c) => {
+    const [id, index] = [Number(c.req.param("id")), Number(c.req.param("index"))];
+    const media = store.project(id)?.media[index];
+    if (!media) return c.notFound();
+    return sendPicture(c, mediaPath(id, index, media.type), media.type === "gif" ? "image/gif" : "image/jpeg");
   });
 
   app.get("/projet/:id{[0-9]+}/etat", (c) => {
     const project = store.project(Number(c.req.param("id")));
     c.header("Cache-Control", "no-store");
-    return c.json({ pending: !!project?.shotPending, shotAt: project?.shotAt ?? null });
+    return c.json({ pending: !!project?.shotPending, shotAt: project?.shotAt ?? null, media: project ? slidesOf(project) : [] });
   });
 
   const owned = (c: Context<Env>): Project | undefined => {
@@ -441,7 +462,7 @@ export function createApp(options: {
     const project = owned(c);
     if (!project) return notFound(c);
     store.remove(project.id);
-    await rm(shotPath(project.id), { force: true });
+    await removePictures(project.id);
     return c.redirect("/?fait=retire", 303);
   });
 
