@@ -1,0 +1,204 @@
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+import type { Project, ProjectInput, Version, VersionInput } from "./db.ts";
+import type { Access } from "./oauth.ts";
+
+export type Actions = {
+  projectsOf: (memberId: number) => { project: Project; versions: Version[] }[];
+  check: (input: ProjectInput, self?: Project) => { values: ProjectInput; errors: Partial<Record<string, string>> };
+  add: (values: ProjectInput, memberId: number) => number;
+  change: (project: Project, values: ProjectInput) => void;
+  checkVersion: (project: Project, input: VersionInput) => { values: VersionInput; errors: Partial<Record<string, string>> };
+  announce: (project: Project, values: VersionInput) => number;
+  removeVersion: (project: Project, versionId: number) => void;
+  refresh: (project: Project) => void;
+  remove: (project: Project) => Promise<void>;
+  opens: (url: string) => Promise<boolean>;
+};
+
+const INSTRUCTIONS = `Noodle is the page where a class shows its projects: websites, games, Claude artifacts, code repositories.
+Projects stay hosted where they are; Noodle keeps the link, a short description and a picture it takes itself.
+You act for the signed-in person and only see and change their own projects.
+Classmates read these texts: write them in French, plainly, unless asked otherwise.
+Call list_my_projects first to find the id of a project, or to see whether it is already there. If it is, update it instead of adding it again.
+Take what you can from the project you are working on (public address, repository, title, what it does) and only ask for what is missing. The address must be public, never localhost.
+update_project corrects the listing and tells nobody. announce_version sends a notification to everybody who follows the project: keep it for big news, and only call it when the person wants to announce something.`;
+
+const text = (max: number) => z.string().trim().max(max);
+const id = z.number().int().positive().describe("Id of the project, from list_my_projects");
+const FIELDS = {
+  url: text(2000).describe("Public address where the project can be opened"),
+  title: text(80).describe("Name of the project"),
+  description: text(240).describe("What it is, in one sentence"),
+  made_with: text(40).describe("Main tool it was made with, for example Claude Code, Cursor or Lovable"),
+  partners: text(120).describe("First names of the other people who made it, if any"),
+  code_url: text(2000).describe("Public repository of the code"),
+};
+type Fields = { [name in keyof typeof FIELDS]?: string | undefined };
+
+const say = (content: unknown) => ({ content: [{ type: "text" as const, text: typeof content === "string" ? content : JSON.stringify(content, null, 2) }] });
+const fail = (message: string) => ({ ...say(message), isError: true });
+const failures = (errors: Partial<Record<string, string>>) => Object.entries(errors).map(([name, error]) => `${name}: ${error}`).join("\n");
+
+const inputOf = (fields: Fields, before?: Project): ProjectInput => ({
+  url: fields.url ?? before?.url ?? "",
+  title: fields.title ?? before?.title ?? "",
+  description: fields.description ?? before?.description ?? "",
+  madeWith: fields.made_with ?? before?.madeWith ?? "",
+  partners: fields.partners ?? before?.partners ?? "",
+  codeUrl: fields.code_url ?? before?.codeUrl ?? "",
+});
+
+export function createMcp({ actions, siteName, siteUrl }: { actions: Actions; siteName: string; siteUrl: string }) {
+  const pageOf = (projectId: number) => `${siteUrl}/#projet-${projectId}`;
+
+  function describe({ project, versions }: { project: Project; versions: Version[] }) {
+    return {
+      id: project.id,
+      page: pageOf(project.id),
+      url: project.url,
+      title: project.title,
+      description: project.description,
+      made_with: project.madeWith,
+      partners: project.partners,
+      code_url: project.codeUrl,
+      preview: project.shotPending ? "being taken" : project.shotAt ? "ready" : "none, the site could not be captured",
+      versions: versions.map((version) => ({ id: version.id, name: version.name, changes: version.changes, announced: new Date(version.createdAt).toISOString() })),
+    };
+  }
+
+  async function codeWarning(codeUrl: string): Promise<string> {
+    if (!codeUrl || (await actions.opens(codeUrl).catch(() => false))) return "";
+    return `\nWarning: ${codeUrl} does not open for everybody. Tell the person: the repository may be private, or the address wrong.`;
+  }
+
+  function serverFor(memberId: number): McpServer {
+    const server = new McpServer({ name: "noodle", title: siteName, version: "1.0.0", websiteUrl: siteUrl }, { instructions: INSTRUCTIONS });
+    const mine = (projectId: number) => actions.projectsOf(memberId).find(({ project }) => project.id === projectId)?.project;
+    const NOT_YOURS = "This person has no project with this id. Call list_my_projects.";
+
+    server.registerTool(
+      "list_my_projects",
+      { title: "Voir mes projets", description: "Lists the projects of the signed-in person, with their ids and announced versions.", annotations: { readOnlyHint: true, openWorldHint: false } },
+      async () => say(actions.projectsOf(memberId).map(describe)),
+    );
+
+    server.registerTool(
+      "add_project",
+      {
+        title: "Ajouter un projet",
+        description: "Adds a project to the class page, visible to everybody at once. The picture is taken automatically.",
+        inputSchema: z.object({ url: FIELDS.url, title: FIELDS.title, description: FIELDS.description.optional(), made_with: FIELDS.made_with.optional(), partners: FIELDS.partners.optional(), code_url: FIELDS.code_url.optional() }),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      },
+      async (fields) => {
+        const { values, errors } = actions.check(inputOf(fields));
+        if (Object.keys(errors).length) return fail(failures(errors));
+        const added = actions.add(values, memberId);
+        return say(`Added with id ${added}: ${pageOf(added)}${await codeWarning(values.codeUrl)}`);
+      },
+    );
+
+    server.registerTool(
+      "update_project",
+      {
+        title: "Modifier un projet",
+        description: "Changes the listing of a project. Only give the fields to change; an empty text clears an optional one. Followers are not notified.",
+        inputSchema: z.object({ id, url: FIELDS.url.optional(), title: FIELDS.title.optional(), description: FIELDS.description.optional(), made_with: FIELDS.made_with.optional(), partners: FIELDS.partners.optional(), code_url: FIELDS.code_url.optional() }),
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+      },
+      async ({ id: projectId, ...fields }) => {
+        const project = mine(projectId);
+        if (!project) return fail(NOT_YOURS);
+        const { values, errors } = actions.check(inputOf(fields, project), project);
+        if (Object.keys(errors).length) return fail(failures(errors));
+        actions.change(project, values);
+        return say(`Updated: ${pageOf(project.id)}${values.codeUrl === project.codeUrl ? "" : await codeWarning(values.codeUrl)}`);
+      },
+    );
+
+    server.registerTool(
+      "announce_version",
+      {
+        title: "Annoncer une version",
+        description: "Announces a big new version of a project: shows it on the page, takes a new picture and sends a notification to everybody who follows the project. It cannot be unsent.",
+        inputSchema: z.object({ id, name: text(30).describe("Number or name of the version, for example 2.0"), changes: text(400).describe("What changes for the people who use it, in a few words or short lines") }),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      },
+      async ({ id: projectId, ...version }) => {
+        const project = mine(projectId);
+        if (!project) return fail(NOT_YOURS);
+        const { values, errors } = actions.checkVersion(project, version);
+        if (Object.keys(errors).length) return fail(failures(errors));
+        const announced = actions.announce(project, values);
+        return say(`Announced as version id ${announced}: ${pageOf(project.id)}`);
+      },
+    );
+
+    server.registerTool(
+      "remove_version",
+      {
+        title: "Retirer une version",
+        description: "Removes an announced version from the page. Notifications already sent stay sent.",
+        inputSchema: z.object({ id, version_id: z.number().int().positive().describe("Id of the version, from list_my_projects") }),
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      },
+      async ({ id: projectId, version_id }) => {
+        const found = actions.projectsOf(memberId).find(({ project }) => project.id === projectId);
+        if (!found) return fail(NOT_YOURS);
+        if (!found.versions.some((version) => version.id === version_id)) return fail("This project has no version with this id. Call list_my_projects.");
+        actions.removeVersion(found.project, version_id);
+        return say("Version removed.");
+      },
+    );
+
+    server.registerTool(
+      "refresh_preview",
+      {
+        title: "Refaire l'aperçu",
+        description: "Takes the picture of a project again, for example after its site changed. Takes about a minute.",
+        inputSchema: z.object({ id }),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      },
+      async ({ id: projectId }) => {
+        const project = mine(projectId);
+        if (!project) return fail(NOT_YOURS);
+        actions.refresh(project);
+        return say("A new picture is being taken.");
+      },
+    );
+
+    server.registerTool(
+      "remove_project",
+      {
+        title: "Retirer un projet",
+        description: "Removes a project from the class page for everybody, with its versions and followers. It cannot be undone. The site itself is not touched. Only call it when the person clearly asked for it.",
+        inputSchema: z.object({ id }),
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      },
+      async ({ id: projectId }) => {
+        const project = mine(projectId);
+        if (!project) return fail(NOT_YOURS);
+        await actions.remove(project);
+        return say(`« ${project.title} » is removed.`);
+      },
+    );
+
+    return server;
+  }
+
+  const handler = createMcpHandler(
+    ({ authInfo }) => {
+      const memberId = authInfo?.extra?.memberId;
+      if (typeof memberId !== "number") throw new Error("An MCP request came without its person");
+      return serverFor(memberId);
+    },
+    { maxRequestBodySize: 32 * 1024, onerror: (error) => console.warn(`MCP: ${error.message}`) },
+  );
+
+  return {
+    answer: (request: Request, { memberId, clientId }: Access) =>
+      handler.fetch(request, { authInfo: { token: "", clientId, scopes: [], extra: { memberId } } }),
+    close: () => handler.close(),
+  };
+}

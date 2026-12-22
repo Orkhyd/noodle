@@ -9,6 +9,9 @@ const checks: [path: string, expected: string, passes: (reply: Response, body: s
   ["/fonts/archivo.woff2", "the font", (reply) => reply.ok],
   ["/projet/0/etat", "JSON", (reply, body) => reply.ok && JSON.parse(body).pending === false],
   ["/ajouter", "a redirection to the sign-in page", (reply) => reply.headers.get("location") === "/connexion?suite=/ajouter"],
+  ["/mcp", "a request to sign in", (reply) => reply.status === 401 && !!reply.headers.get("www-authenticate")?.includes(new URL("/.well-known/oauth-protected-resource/mcp", base).href)],
+  ["/.well-known/oauth-protected-resource/mcp", "the address of the MCP server", (reply, body) => reply.ok && JSON.parse(body).resource === new URL("/mcp", base).href],
+  ["/.well-known/oauth-authorization-server", "how AIs sign in", (reply, body) => reply.ok && JSON.parse(body).issuer === new URL(base).origin],
   ["/connexion/google", "a redirection to Google that comes back here", (reply) => {
     const address = reply.headers.get("location") ?? "";
     return address.startsWith("https://accounts.google.com/") && new URL(address).searchParams.get("redirect_uri") === new URL("/connexion/retour", base).href;

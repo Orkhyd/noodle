@@ -267,12 +267,20 @@ label span { color: var(--muted); font-weight: 400; }
 .people li > div:first-child { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 .people p + p, .people span { color: var(--muted); }
 .choices { display: flex; gap: 8px; }
-.people + .hint { margin-top: 20px; }
+.rights { margin: 16px 0 28px; padding-left: 20px; list-style: disc; }
+.steps { margin: 8px 0 0; padding-left: 20px; list-style: disc; }
+ol.steps { list-style: decimal; }
+.steps li + li { margin-top: 8px; }
+code { font: 0.9em ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.copy { display: block; margin-top: 6px; padding: 10px 14px; border-radius: var(--radius); background: var(--raised); overflow-wrap: anywhere; user-select: all; }
+.people + .hint, .choices + .hint { margin-top: 20px; }
 .narrow h1 + p, .empty h1 + p { margin: 16px 0 28px; color: var(--muted); font-size: 1.1rem; }
 .narrow label:not(:first-of-type), .narrow .error + label { margin-top: 20px; }
 
 .editor { display: grid; grid-template-columns: minmax(0, 520px) minmax(0, 420px); justify-content: space-between; gap: 48px 64px; margin-top: clamp(24px, 4vw, 48px); }
 .editor h1 { margin-bottom: 32px; overflow-wrap: anywhere; }
+.editor h1:has(+ .shortcut) { margin-bottom: 12px; }
+.shortcut { margin-bottom: 32px; color: var(--muted); }
 .field { margin-top: 20px; }
 .preview { align-self: start; position: sticky; top: 24px; overflow-wrap: anywhere; }
 .preview .shot { margin-bottom: 14px; }
@@ -291,7 +299,7 @@ label span { color: var(--muted); font-weight: 400; }
   /* The card stays next to the address field it reacts to. */
   .editor { grid-template-columns: minmax(0, 1fr); gap: 24px; }
   .editor > div { display: contents; }
-  .editor h1 { margin: 0; }
+  .editor h1, .editor .shortcut { margin: 0; }
   .editor .fields, .editor .danger { order: 1; margin-top: 0; }
   .editor .field:first-child { margin-top: 0; }
   .preview { position: static; width: min(100%, 300px); }

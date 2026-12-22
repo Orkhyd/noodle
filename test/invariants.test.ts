@@ -48,7 +48,7 @@ test("addresses typed by visitors are only opened through the guard", () => {
 });
 
 test("a new address that changes something is closed to people who may not use it", async () => {
-  const OPEN = ["/quitter", "/abonnements", "/abonnements/liste"];
+  const OPEN = ["/quitter", "/abonnements", "/abonnements/liste", "/oauth/inscription", "/oauth/jeton"];
   const FOR_PEOPLE_WHO_WAIT = ["/connexion/alertes"];
   const PUBLIC_PROJECT_PAGES = ["GET /projet/1/etat"];
   const shotsDir = mkdtempSync(join(tmpdir(), "noodle-"));
@@ -60,7 +60,7 @@ test("a new address that changes something is closed to people who may not use i
     signIn: { address: ({ state }) => `https://google.test/?state=${state}`, identify: async ({ code }) => ({ googleId: code, email: `${code}@exemple.fr`, name: code, familyName: "" }) },
     push: async () => "sent",
     pushKey: "key",
-    config: { siteName: "Noodle", className: "", adminEmail: "prof@exemple.fr", shotsDir },
+    config: { siteName: "Noodle", className: "", siteUrl: "https://noodle.test", adminEmail: "prof@exemple.fr", shotsDir },
   });
   after(() => {
     stop();
@@ -90,7 +90,7 @@ test("a new address that changes something is closed to people who may not use i
       if (method === "GET" || OPEN.includes(path)) continue;
       if (who === "person who waits" && FOR_PEOPLE_WHO_WAIT.includes(path)) continue;
       const reply = await send(method, path, cookie);
-      const refused = reply.status === 403 || reply.status === 404 || reply.headers.get("location")?.startsWith("/connexion");
+      const refused = [401, 403, 404].includes(reply.status) || reply.headers.get("location")?.startsWith("/connexion");
       assert.ok(refused, `${method} ${path} answers ${reply.status} to a ${who}: check c.get("session") first, or add it to OPEN if everybody may use it.`);
     }
     if (path.startsWith("/projet/") && !PUBLIC_PROJECT_PAGES.includes(`${method} ${path}`)) {

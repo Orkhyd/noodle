@@ -8,26 +8,31 @@ import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, getSignedCookie, setCookie, setSignedCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
 import type { Visitor } from "./browser.ts";
-import type { Device, Member, Project, ProjectInput, Store } from "./db.ts";
+import type { Device, Member, Project, ProjectInput, Store, VersionInput } from "./db.ts";
 import { newAttempt, type SignIn } from "./google.ts";
 import { domainOf, parseLink } from "./links.ts";
+import { type Actions, createMcp } from "./mcp.ts";
 import type { MediaInfo } from "./media.ts";
+import { createOAuth, isApp } from "./oauth.ts";
 import { type Message, type Push, readDevice } from "./push.ts";
-import { decisionPage, type FieldErrors, gallery, layout, messagePage, peoplePage, projectForm, type Session, signInPage, slidesOf, versionForm, versionLabel } from "./views.ts";
+import { aiPage, consentPage, decisionPage, type FieldErrors, gallery, layout, messagePage, peoplePage, projectForm, type Session, signInPage, slidesOf, versionForm, versionLabel } from "./views.ts";
 
 export type Config = {
   siteName: string;
   className: string;
+  siteUrl: string;
   adminEmail: string;
   shotsDir: string;
 };
 
-type Env = { Variables: { person: Member | null; session: Session | null } };
+type Env = { Variables: { person: Member | null; session: Session | null; leadsTo: string | undefined } };
 
 const YEAR = 365 * 24 * 3600;
 /** A visit ends after half an hour without opening the gallery. */
 const VISIT_GAP = 30 * 60_000;
 const TEN_MINUTES = 600;
+const MAX_NEXT = 2700;
+const MAX_BODY = 32 * 1024;
 const MAX_WAITING = 200;
 /** Notifications sent at the same time. */
 const PUSH_BATCH = 20;
@@ -166,6 +171,84 @@ export function createApp(options: {
     return c.json({ projets: store.followedBy(device.endpoint), alertes: store.alerted(device.endpoint) });
   }
 
+  const alreadyThere = (project: Project) => `Déjà ajouté : « ${project.title} », par ${project.author}.`;
+
+  /** Validates the form; `self` is the project being edited, if any. */
+  function checkProject(input: Partial<Record<keyof ProjectInput, unknown>>, self?: Project): { values: ProjectInput; errors: FieldErrors } {
+    const values: ProjectInput = {
+      url: text(input.url, 2000),
+      title: text(input.title, 80),
+      description: text(input.description, 240),
+      madeWith: text(input.madeWith, 40),
+      partners: text(input.partners, 120),
+      codeUrl: text(input.codeUrl, 2000),
+    };
+    const errors: FieldErrors = {};
+    const link = parseLink(values.url);
+    if (link.ok) {
+      values.url = link.url;
+      const taken = store.projectByUrl(link.url);
+      if (taken && taken.id !== self?.id) errors.url = alreadyThere(taken);
+    } else {
+      errors.url = link.error;
+    }
+    if (!values.title) errors.title = "Donne un titre à ton projet.";
+    if (values.codeUrl) {
+      const code = parseLink(values.codeUrl);
+      if (code.ok) values.codeUrl = code.url;
+      else errors.codeUrl = code.error;
+    }
+    return { values, errors };
+  }
+
+  function checkVersion(project: Project, input: Partial<Record<keyof VersionInput, unknown>>) {
+    // "v2", "Version 2" and "2" are the same version.
+    const values = { name: text(input.name, 30).replace(/^v(ersion)?[ .]*(?=\d)/i, ""), changes: lines(input.changes, 400) };
+    const errors: Parameters<typeof versionForm>[0]["errors"] = {};
+    const same = (name: string) => name.toLowerCase() === values.name.toLowerCase();
+    if (!values.name) errors.name = "Donne un numéro ou un nom à cette version.";
+    else if (store.versionsOf(project.id).some(({ name }) => same(name))) errors.name = `« ${values.name} » est déjà annoncée.`;
+    if (!values.changes) errors.changes = "Dis en quelques mots ce qui change.";
+    return { values, errors };
+  }
+
+  const actions: Actions = {
+    projectsOf: (memberId) =>
+      store.projects().filter((project) => project.memberId === memberId).map((project) => ({ project, versions: store.versionsOf(project.id) })),
+    check: checkProject,
+    add(values, memberId) {
+      const id = store.add(values, memberId, now());
+      startShot(id);
+      return id;
+    },
+    change(project, values) {
+      store.update(project.id, values);
+      if (values.url !== project.url) startShot(project.id);
+    },
+    checkVersion,
+    announce(project, values) {
+      const id = store.announce(project.id, values, now());
+      startNotifying(id);
+      // The site has changed: so has its picture.
+      startShot(project.id, true);
+      return id;
+    },
+    removeVersion: (project, versionId) => store.removeVersion(versionId, project.id),
+    refresh: (project) => startShot(project.id, true),
+    async remove(project) {
+      store.remove(project.id);
+      await removePictures(project.id);
+    },
+    opens,
+  };
+
+  const mayUse = (memberId: number) => {
+    const member = store.member(memberId);
+    return !!member && (member.status === "accepted" || isAdmin(member));
+  };
+  const oauth = createOAuth({ store, siteUrl: config.siteUrl, mayUse, now });
+  const mcp = createMcp({ actions, siteName: config.siteName, siteUrl: config.siteUrl });
+
   const app = new Hono<Env>();
   const isHttps = (c: Context) =>
     c.req.header("x-forwarded-proto")?.split(",")[0] === "https" || c.req.url.startsWith("https:");
@@ -183,6 +266,12 @@ export function createApp(options: {
   const notFound = (c: Context<Env>) =>
     page(c, "Introuvable", messagePage("Cette page n'existe pas.", "Le projet a peut-être été retiré."), 404);
 
+  app.use(async (c, next) => {
+    await next();
+    if (/^\/(autoriser|connexion)/.test(c.req.path)) c.res.headers.delete("Cross-Origin-Opener-Policy");
+    const policy = c.res.headers.get("Content-Security-Policy");
+    if (c.get("leadsTo") && policy) c.res.headers.set("Content-Security-Policy", policy.replace("form-action 'self'", `form-action 'self' ${c.get("leadsTo")}`));
+  });
   app.use(
     secureHeaders({
       contentSecurityPolicy: {
@@ -230,6 +319,25 @@ export function createApp(options: {
     ),
   );
 
+  for (const path of ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"]) app.get(path, (c) => c.json(oauth.aboutResource));
+  app.get("/.well-known/oauth-authorization-server", (c) => c.json(oauth.aboutServer));
+
+  app.post("/oauth/inscription", bodyLimit({ maxSize: MAX_BODY }), async (c) => {
+    const { status, body } = oauth.register(await c.req.json().catch(() => null));
+    return c.json(body, status, { "Cache-Control": "no-store" });
+  });
+
+  app.post("/oauth/jeton", bodyLimit({ maxSize: MAX_BODY }), async (c) => {
+    const { status, body } = oauth.exchange(textsOf(await c.req.parseBody()));
+    return c.json(body, status, { "Cache-Control": "no-store" });
+  });
+
+  app.on(["GET", "POST", "DELETE"], "/mcp", (c) => {
+    const access = oauth.authenticate(c.req.header("authorization"));
+    if (access) return mcp.answer(c.req.raw, access);
+    return c.json({ error: "invalid_token", error_description: "Sign in to use this server." }, 401, { "WWW-Authenticate": oauth.challenge });
+  });
+
   // Forms are only accepted from this site's own pages.
   app.use(async (c, next) => {
     if (c.req.method !== "GET" && c.req.method !== "HEAD") {
@@ -242,7 +350,7 @@ export function createApp(options: {
     }
     await next();
   });
-  app.use(bodyLimit({ maxSize: 32 * 1024 }));
+  app.use(bodyLimit({ maxSize: MAX_BODY }));
 
   app.use(async (c, next) => {
     const value = await getSignedCookie(c, cookieKey, "session");
@@ -277,7 +385,12 @@ export function createApp(options: {
 
   // --- Joining -----------------------------------------------------------------------------------
 
-  const nextPage = (value: unknown) => (value === "/ajouter" ? "/ajouter" : "/");
+  function nextPage(value: unknown): string {
+    if (value === "/ajouter" || value === "/ia") return value;
+    if (typeof value !== "string" || !value.startsWith("/autoriser?") || value.length > MAX_NEXT) return "/";
+    const { pathname, search } = new URL(value, config.siteUrl);
+    return pathname + search;
+  }
 
   app.get("/connexion", (c) => {
     c.header("Cache-Control", "no-store");
@@ -290,7 +403,7 @@ export function createApp(options: {
 
   app.get("/connexion/google", async (c) => {
     const attempt = newAttempt();
-    const value = [attempt.state, attempt.verifier, nextPage(c.req.query("suite"))].join(".");
+    const value = [attempt.state, attempt.verifier, Buffer.from(nextPage(c.req.query("suite"))).toString("base64url")].join(".");
     await setSignedCookie(c, "connexion", value, cookieKey, { ...cookieOptions(c), path: "/connexion", maxAge: TEN_MINUTES });
     return c.redirect(signIn.address(attempt));
   });
@@ -299,7 +412,8 @@ export function createApp(options: {
     const attempt = await getSignedCookie(c, cookieKey, "connexion");
     deleteCookie(c, "connexion", { path: "/connexion" });
     if (!attempt && c.get("person")) return c.redirect("/connexion");
-    const [state = "", verifier = "", next] = attempt ? attempt.split(".") : [];
+    const [state = "", verifier = "", coded = ""] = attempt ? attempt.split(".") : [];
+    const next = Buffer.from(coded, "base64url").toString();
     const refuse = (error: string, status: 400 | 503 = 400) =>
       page(c, "Se connecter", signInPage({ next: nextPage(next), adminName: adminName(), error }), status);
 
@@ -332,37 +446,47 @@ export function createApp(options: {
     return c.redirect("/", 303);
   });
 
+  const goesTo = (redirect: string) => (isApp(redirect) ? new URL(redirect).protocol : new URL(redirect).origin);
+
+  app.get("/autoriser", (c) => {
+    c.header("Cache-Control", "no-store");
+    const request = oauth.read(c.req.query());
+    if (request.step === "stop") return page(c, "Connexion impossible", messagePage("Connexion impossible.", request.error), 400);
+    if (request.step === "refuse") return c.redirect(request.location);
+    const address = `/autoriser${new URL(c.req.url).search}`;
+    const session = c.get("session");
+    if (!session) return c.redirect(`/connexion?suite=${encodeURIComponent(address)}`);
+    c.set("leadsTo", goesTo(request.asked.redirect));
+    return page(c, "Connecter ton IA", consentPage({ siteName: config.siteName, address, client: request.asked.client.name, redirect: request.asked.redirect, name: session.name }));
+  });
+
+  app.post("/autoriser", async (c) => {
+    const session = c.get("session");
+    if (!session) return c.redirect("/connexion", 303);
+    const request = oauth.read(c.req.query());
+    if (request.step === "stop") return page(c, "Connexion impossible", messagePage("Connexion impossible.", request.error), 400);
+    if (request.step === "refuse") return c.redirect(request.location, 303);
+    const { reponse } = await c.req.parseBody();
+    return c.redirect(reponse === "oui" ? oauth.approve(request.asked, session.id) : oauth.deny(request.asked), 303);
+  });
+
+  app.get("/ia", (c) => {
+    const session = c.get("session");
+    if (!session) return c.redirect("/connexion?suite=/ia");
+    c.header("Cache-Control", "no-store");
+    return page(c, "Connecter ton IA", aiPage({ siteName: config.siteName, address: oauth.resource, connections: store.connectionsOf(session.id), now: now() }));
+  });
+
+  app.post("/ia/:id{[0-9]+}/retirer", (c) => {
+    const session = c.get("session");
+    if (!session) return c.redirect("/connexion?suite=/ia", 303);
+    store.disconnect(Number(c.req.param("id")), session.id);
+    return c.redirect("/ia", 303);
+  });
+
   // --- Adding ------------------------------------------------------------------------------------
 
-  /** Validates the form; `self` is the project being edited, if any. */
-  async function readForm(c: Context, self?: Project): Promise<{ values: ProjectInput; errors: FieldErrors }> {
-    const body = await c.req.parseBody();
-    const values: ProjectInput = {
-      url: text(body.url, 2000),
-      title: text(body.title, 80),
-      description: text(body.description, 240),
-      madeWith: text(body.madeWith, 40),
-      partners: text(body.partners, 120),
-      codeUrl: text(body.codeUrl, 2000),
-    };
-    const errors: FieldErrors = {};
-    const link = parseLink(values.url);
-    if (link.ok) {
-      values.url = link.url;
-      const taken = store.projectByUrl(link.url);
-      if (taken && taken.id !== self?.id) errors.url = alreadyThere(taken);
-    } else {
-      errors.url = link.error;
-    }
-    if (!values.title) errors.title = "Donne un titre à ton projet.";
-    if (values.codeUrl) {
-      const code = parseLink(values.codeUrl);
-      if (code.ok) values.codeUrl = code.url;
-      else errors.codeUrl = code.error;
-    }
-    return { values, errors };
-  }
-  const alreadyThere = (project: Project) => `Déjà ajouté : « ${project.title} », par ${project.author}.`;
+  const readForm = async (c: Context, self?: Project) => checkProject((await c.req.parseBody()) as Partial<Record<keyof ProjectInput, unknown>>, self);
 
   app.get("/ajouter", (c) => {
     if (!c.get("session")) return c.redirect("/connexion?suite=/ajouter");
@@ -374,8 +498,7 @@ export function createApp(options: {
     if (!session) return c.redirect("/connexion?suite=/ajouter", 303);
     const { values, errors } = await readForm(c);
     if (Object.keys(errors).length) return page(c, "Ajouter un projet", projectForm({ values, errors }), 400);
-    const id = store.add(values, session.id, now());
-    startShot(id);
+    const id = actions.add(values, session.id);
     return c.redirect(`/?fait=ajoute#projet-${id}`, 303);
   });
 
@@ -446,23 +569,21 @@ export function createApp(options: {
     if (Object.keys(errors).length) {
       return page(c, `Modifier ${project.title}`, projectForm({ values, errors, project }), 400);
     }
-    store.update(project.id, values);
-    if (values.url !== project.url) startShot(project.id);
+    actions.change(project, values);
     return c.redirect(`/?fait=modifie#projet-${project.id}`, 303);
   });
 
   app.post("/projet/:id{[0-9]+}/apercu", (c) => {
     const project = owned(c);
     if (!project) return notFound(c);
-    startShot(project.id, true);
+    actions.refresh(project);
     return c.redirect(`/?fait=apercu#projet-${project.id}`, 303);
   });
 
   app.post("/projet/:id{[0-9]+}/retirer", async (c) => {
     const project = owned(c);
     if (!project) return notFound(c);
-    store.remove(project.id);
-    await removePictures(project.id);
+    await actions.remove(project);
     return c.redirect("/?fait=retire", 303);
   });
 
@@ -486,24 +607,16 @@ export function createApp(options: {
     const project = owned(c);
     if (!project) return notFound(c);
     const body = await c.req.parseBody();
-    // "v2", "Version 2" and "2" are the same version.
-    const values = { name: text(body.name, 30).replace(/^v(ersion)?[ .]*(?=\d)/i, ""), changes: lines(body.changes, 400) };
-    const errors: Parameters<typeof versionForm>[0]["errors"] = {};
-    const same = (name: string) => name.toLowerCase() === values.name.toLowerCase();
-    if (!values.name) errors.name = "Donne un numéro ou un nom à cette version.";
-    else if (store.versionsOf(project.id).some(({ name }) => same(name))) errors.name = `« ${values.name} » est déjà annoncée.`;
-    if (!values.changes) errors.changes = "Dis en quelques mots ce qui change.";
+    const { values, errors } = checkVersion(project, body);
     if (Object.keys(errors).length) return versionPage(c, project, { values, errors }, 400);
-    startNotifying(store.announce(project.id, values, now()));
-    // The site has changed: so has its picture.
-    startShot(project.id, true);
+    actions.announce(project, values);
     return c.redirect(`/?fait=version#projet-${project.id}`, 303);
   });
 
   app.post("/projet/:id{[0-9]+}/version/:version{[0-9]+}/retirer", (c) => {
     const project = owned(c);
     if (!project) return notFound(c);
-    store.removeVersion(Number(c.req.param("version")), project.id);
+    actions.removeVersion(project, Number(c.req.param("version")));
     return c.redirect(`/projet/${project.id}/version`, 303);
   });
 
@@ -562,9 +675,13 @@ export function createApp(options: {
     /** Call before closing the store. */
     stop: () => {
       stopped = true;
+      void mcp.close();
     },
   };
 }
+
+const textsOf = (form: Record<string, unknown>) =>
+  Object.fromEntries(Object.entries(form).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
 
 function text(value: unknown, max: number): string {
   return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "";

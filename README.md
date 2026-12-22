@@ -10,6 +10,8 @@ hosted wherever they are; Noodle keeps the link, a short description and a pictu
   names only; full names and addresses are for the admin.
 - **The code can come with the demo.** A project has a field for its repository, shown as "Voir le code". The
   form warns when the repository cannot be opened by everyone.
+- **An AI can do it.** Each person can connect their own (Claude, Claude Code, ChatGPT, Cursor…) from the "Mon IA"
+  page, then ask it to add a project, update it or announce a version. See below.
 - **What is new** is marked for each visitor, compared with their previous visit.
 - **Big versions are announced** by the author of a project. Anyone can follow a project, without signing
   in: their browser then gets a notification for each version, even when the site is closed.
@@ -34,7 +36,7 @@ Copy `.env.example` to `.env`.
 
 | Variable | |
 | --- | --- |
-| `PUBLIC_URL` | Address of the site. People come back to it from Google, and it is sent along with notifications. |
+| `PUBLIC_URL` | Address of the site. People come back to it from Google, AIs connect to it, and it is sent along with notifications. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Keys made in the Google console, see below. |
 | `ADMIN_EMAIL` | Google address of the person who accepts people, and can edit and remove every project. |
 | `SITE_NAME`, `CLASS_NAME` | Shown in the header. |
@@ -67,6 +69,21 @@ everybody has to follow again.
 - They need HTTPS, except on localhost.
 - On iPhone and iPad, the site must first be added to the home screen and opened from there.
 - A message that could not be delivered is tried again twice, and once more after a restart.
+
+## How AIs connect
+
+The site is also a remote MCP server, at `PUBLIC_URL` followed by `/mcp`. The "Mon IA" page explains how to add it.
+
+- **No key to copy.** The AI registers itself, then opens the site, where the person signs in with Google as usual and
+  accepts (`src/oauth.ts`). Only accepted people can, and removing their access also stops their AI at once.
+- **Its own projects only.** An AI sees and changes the projects of the person who connected it, even the admin's:
+  texts written by others could otherwise talk it into changing their projects.
+- **Same rules as the forms.** Both go through `checkProject` and `checkVersion` in `src/app.ts`. The tools are in
+  `src/mcp.ts`.
+- Access lasts an hour and renews itself. A connection that is not used for 90 days ends.
+
+To try it from your computer: `npm run dev`, then
+`claude mcp add --transport http noodle http://localhost:3000/mcp`.
 
 ## How previews work
 

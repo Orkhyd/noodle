@@ -46,7 +46,7 @@ function setup() {
     pushKey: "cle-publique",
     retryAfter: [5],
     now: () => clock.now,
-    config: { siteName: "Noodle", className: "", adminEmail: ADMIN, shotsDir },
+    config: { siteName: "Noodle", className: "", siteUrl: "https://noodle.test", adminEmail: ADMIN, shotsDir },
   };
   const { app, stop } = createApp(options);
 

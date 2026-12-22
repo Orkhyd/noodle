@@ -30,6 +30,8 @@ export type VersionInput = Pick<Version, "name" | "changes">;
 /** A browser that asked for notifications: where to send them, and the keys that only it can read them with. */
 export type Device = { endpoint: string; p256dh: string; auth: string };
 
+export type Connection = { id: number; memberId: number; clientId: string; name: string; redirect: string; turn: number; createdAt: number; renewedAt: number; usedAt: number };
+
 export type ProjectInput = Pick<Project, "url" | "title" | "description" | "madeWith" | "partners" | "codeUrl">;
 
 export type Store = ReturnType<typeof openStore>;
@@ -52,6 +54,9 @@ const MEMBER_COLUMNS = `(
     )`;
 
 const VERSIONS = "SELECT id, project_id AS projectId, name, changes, created_at AS createdAt FROM versions";
+const CONNECTIONS = `SELECT id, member_id AS memberId, client_id AS clientId, name, redirect, turn,
+  created_at AS createdAt, renewed_at AS renewedAt, used_at AS usedAt FROM connections`;
+const MAX_CONNECTIONS = 20;
 /** Far more than a class needs: only there to stop someone from filling the disk. */
 const MAX_DEVICES = 5000;
 
@@ -111,6 +116,17 @@ export function openStore(path: string) {
     CREATE TABLE IF NOT EXISTS request_alerts (
       device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
       member_id INTEGER NOT NULL REFERENCES members(id)
+    );
+    CREATE TABLE IF NOT EXISTS connections (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      member_id INTEGER NOT NULL REFERENCES members(id),
+      client_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      redirect TEXT NOT NULL,
+      turn INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      renewed_at INTEGER NOT NULL,
+      used_at INTEGER NOT NULL
     );
   `);
 
@@ -275,6 +291,25 @@ export function openStore(path: string) {
       db.prepare("SELECT d.endpoint, d.p256dh, d.auth FROM follows f JOIN devices d ON d.id = f.device_id WHERE f.project_id = ?").all(projectId) as unknown as Device[],
     forgetDevice(endpoint: string) {
       db.prepare("DELETE FROM devices WHERE endpoint = ?").run(endpoint);
+    },
+
+    connect(memberId: number, client: { id: string; name: string }, redirect: string, now: number): number {
+      const result = db
+        .prepare("INSERT INTO connections (member_id, client_id, name, redirect, created_at, renewed_at, used_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?5)")
+        .run(memberId, client.id, client.name, redirect, now);
+      db.prepare("DELETE FROM connections WHERE member_id = ?1 AND id NOT IN (SELECT id FROM connections WHERE member_id = ?1 ORDER BY used_at DESC, id DESC LIMIT ?2)").run(memberId, MAX_CONNECTIONS);
+      return Number(result.lastInsertRowid);
+    },
+    connection: (id: number) => db.prepare(`${CONNECTIONS} WHERE id = ?`).get(id) as unknown as Connection | undefined,
+    connectionsOf: (memberId: number) => db.prepare(`${CONNECTIONS} WHERE member_id = ? ORDER BY used_at DESC, id DESC`).all(memberId) as unknown as Connection[],
+    renewConnection(id: number, now: number) {
+      db.prepare("UPDATE connections SET turn = turn + 1, renewed_at = ?1, used_at = ?1 WHERE id = ?2").run(now, id);
+    },
+    connectionUsed(id: number, now: number) {
+      db.prepare("UPDATE connections SET used_at = ? WHERE id = ?").run(now, id);
+    },
+    disconnect(id: number, memberId: number) {
+      db.prepare("DELETE FROM connections WHERE id = ? AND member_id = ?").run(id, memberId);
     },
 
     shotStarted(id: number) {

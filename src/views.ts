@@ -1,7 +1,8 @@
 import { html, raw } from "hono/html";
 import { periodOf, shortDate, since } from "./dates.ts";
-import type { Member, Project, ProjectInput, Version, VersionInput } from "./db.ts";
+import type { Connection, Member, Project, ProjectInput, Version, VersionInput } from "./db.ts";
 import { domainOf, kindOf, type Kind } from "./links.ts";
+import { isApp, isLocal } from "./oauth.ts";
 
 type Markup = ReturnType<typeof html>;
 export type Session = Pick<Member, "id" | "name"> & { admin: boolean };
@@ -27,6 +28,7 @@ function account({ person, session, waiting }: Viewer): Markup {
   if (!person) return html`<a class="who" href="/connexion">Se connecter</a>`;
   return html`<form method="post" action="/quitter" class="who">
               ${session ? html`<span>${session.name}</span>` : html`<a href="/connexion">${person.status === "refused" ? "Demande refusée" : "Demande en attente"}</a>`}
+              ${session ? html`<a href="/ia">Mon IA</a>` : ""}
               ${session?.admin ? html`<a href="/personnes">Personnes${waiting ? html`<mark aria-label="${plural(waiting, "demande")}">${waiting}</mark>` : ""}</a>` : ""}
               <button class="link">Se déconnecter</button>
             </form>`;
@@ -208,7 +210,7 @@ export function signInPage(options: { next: string; adminName: string; error?: s
     <h1>Se connecter</h1>
     <p>Regarder et suivre des projets, c'est libre. Connecte-toi pour ajouter les tiens.</p>
     ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
-    <a class="google" href="/connexion/google?suite=${next}"><img src="/google.svg" alt="" width="20" height="20">Continuer avec Google</a>
+    <a class="google" href="/connexion/google?suite=${encodeURIComponent(next)}"><img src="/google.svg" alt="" width="20" height="20">Continuer avec Google</a>
     <p class="hint">La première fois, ${adminName || "l'admin du site"} doit accepter ta demande.</p>
     <p class="hint">Ton prénom s'affiche à côté de tes projets. Ton nom et ton adresse e-mail ne sont visibles que par l'admin.</p>
   </section>`;
@@ -230,6 +232,70 @@ export function decisionPage({ person, adminName, pushKey }: { person: Member; a
     }
     <a class="button" href="/">Voir les projets</a>
     <p class="hint">Compte Google : ${person.email}</p>
+  </section>`;
+}
+
+const placeOf = (redirect: string) => (isLocal(redirect) ? "une application de ton ordinateur" : isApp(redirect) ? `l'application ${new URL(redirect).protocol.slice(0, -1)}` : new URL(redirect).host);
+
+export function consentPage(options: { siteName: string; address: string; client: string; redirect: string; name: string }): Markup {
+  const { siteName, address, client, redirect, name } = options;
+  return html`<section class="narrow">
+    <h1>Connecter ton IA</h1>
+    <p>«\u00a0${client}\u00a0» demande à agir sur ${siteName} à ta place, ${name}.</p>
+    <p>L'accès sera donné à <strong>${placeOf(redirect)}</strong>.</p>
+    <ul class="rights">
+      <li>Voir tes projets, en ajouter, les modifier et les retirer.</li>
+      <li>Annoncer des versions aux personnes qui te suivent.</li>
+      <li>Rien sur les projets des autres.</li>
+    </ul>
+    <form method="post" action="${address}" class="choices">
+      <button class="button" name="reponse" value="oui">Autoriser</button>
+      <button class="button quiet" name="reponse" value="non">Refuser</button>
+    </form>
+    <p class="hint">N'autorise que si tu viens de lancer cette connexion toi-même. Tu peux la couper à tout moment sur la page «\u00a0Mon IA\u00a0».</p>
+  </section>`;
+}
+
+export function aiPage(options: { siteName: string; address: string; connections: Connection[]; now: number }): Markup {
+  const { siteName, address, connections, now } = options;
+  return html`<section class="narrow wide">
+    <h1>Connecter ton IA</h1>
+    <p>Demande-lui ensuite d'ajouter tes projets, de les mettre à jour ou d'annoncer une version, sans remplir de formulaire.</p>
+
+    <h2>Claude, sur le web ou l'application</h2>
+    <ol class="steps">
+      <li>Ouvre <a href="https://claude.ai/customize/connectors" target="_blank" rel="noopener">les connecteurs de Claude</a>, puis «\u00a0Add\u00a0» et «\u00a0Add custom connector\u00a0».</li>
+      <li>Colle cette adresse : <code class="copy">${address}</code></li>
+      <li>Clique sur «\u00a0Connect\u00a0» et autorise l'accès ici.</li>
+    </ol>
+
+    <h2>Claude Code</h2>
+    <ol class="steps">
+      <li>Dans un terminal : <code class="copy">claude mcp add --transport http --scope user noodle ${address}</code></li>
+      <li>Dans Claude Code, tape <code>/mcp</code>, choisis noodle et connecte-toi.</li>
+    </ol>
+
+    <h2>ChatGPT, Cursor et les autres</h2>
+    <p>Ajoute un serveur MCP distant avec la même adresse. L'IA t'enverra ici pour autoriser l'accès : il n'y a pas de clé à copier.</p>
+
+    <h2>Ce que tu peux lui dire</h2>
+    <ul class="steps">
+      <li>«\u00a0Ajoute ce projet sur ${siteName}.\u00a0»</li>
+      <li>«\u00a0Mets à jour la description de mon jeu sur ${siteName}.\u00a0»</li>
+      <li>«\u00a0Annonce la version 2 sur ${siteName}, avec ce qu'on vient de changer.\u00a0»</li>
+    </ul>
+
+    ${
+      connections.length
+        ? html`<h2>IA connectées</h2>
+            <ul class="people">${connections.map(
+              (connection) => html`<li>
+                <div><p><strong>${connection.name}</strong></p><p>Accès donné à ${placeOf(connection.redirect)}, dernière utilisation : ${shortDate(connection.usedAt, now)}</p></div>
+                <form method="post" action="/ia/${connection.id}/retirer"><button class="link" aria-label="Déconnecter ${connection.name}">Déconnecter</button></form>
+              </li>`,
+            )}</ul>`
+        : ""
+    }
   </section>`;
 }
 
@@ -292,6 +358,7 @@ export function projectForm(options: {
   return html`<section class="editor">
     <div>
       <h1>${project ? `Modifier ${project.title}` : "Ajouter un projet"}</h1>
+      ${project ? "" : html`<p class="shortcut">Ton IA peut le faire à ta place : <a href="/ia">connecte-la</a>, puis demande-lui.</p>`}
       <form method="post" class="fields" id="project-form" novalidate>
         ${input("url", "Adresse du projet", {
           attributes: `inputmode="url" autocomplete="off" spellcheck="false" maxlength="2000" required placeholder="https://mon-projet.vercel.app" ${project ? "" : "autofocus"}`,

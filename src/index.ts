@@ -50,6 +50,7 @@ const { app, resume, stop } = createApp({
   config: {
     siteName: env.SITE_NAME?.trim() || "Noodle",
     className: env.CLASS_NAME?.trim() ?? "",
+    siteUrl: new URL(setting("PUBLIC_URL") || `http://localhost:${port}`).origin,
     adminEmail: pretend ? DEVELOPER.email : setting("ADMIN_EMAIL").toLowerCase(),
     shotsDir: join(dataDir, "apercus"),
   },
