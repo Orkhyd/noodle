@@ -65,3 +65,8 @@ Node runs the TypeScript directly: no build step, and no framework in the browse
 
 Ideas, bug reports and pull requests are welcome, in French or in English. [CONTRIBUTING.md](CONTRIBUTING.md) says how to
 start, and what is checked before a change is accepted.
+
+## License
+
+[MIT](LICENSE). `chromium-seccomp.json` is adapted from [Playwright](https://github.com/microsoft/playwright), under the
+Apache 2.0 license.

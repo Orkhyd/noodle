@@ -3,6 +3,7 @@
 Thank you for helping! You can write in French or in English.
 
 - **A bug or an idea:** [open an issue](https://github.com/Orkhyd/noodle/issues/new).
+- **A security problem:** [tell Orkhyd privately](https://github.com/Orkhyd/noodle/security/advisories/new), not in an issue.
 - **A small fix:** send a pull request directly.
 - **Something bigger:** open an issue first, so that nobody works for nothing. [PRODUCT.md](PRODUCT.md) says who Noodle is
   for and what it must keep.
@@ -25,7 +26,8 @@ Orkhyd reads every pull request, and nothing enters `main` without their approva
 and it must pass. For your first pull request, those checks wait until Orkhyd starts them. If you push again after an
 approval, the change is read again.
 
-An accepted change is not online at once: Orkhyd updates the site.
+An accepted change is not online at once: Orkhyd updates the site. It is published under the [MIT license](LICENSE) of the
+project.
 
 ## House rules
 
