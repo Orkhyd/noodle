@@ -5,6 +5,8 @@ export type Kind = "site" | "game" | "artifact" | "code";
 
 export type ParsedLink = { ok: true; url: string } | { ok: false; error: string };
 
+export const MAX_LINK = 2000;
+const TOO_LONG = "Cette adresse est trop longue (2\u00a0000 caractères max). Colle un lien plus court.";
 const NOT_A_LINK = "Cette adresse ne ressemble pas à un lien. Exemple : https://mon-projet.vercel.app";
 const LOCAL_LINK =
   "Cette adresse n'existe que sur ton ordinateur ou ton réseau. Mets ton projet en ligne, puis colle son adresse publique.";
@@ -13,7 +15,7 @@ const LOCAL_LINK =
 export function parseLink(input: string): ParsedLink {
   const text = input.trim();
   if (!text) return { ok: false, error: "Colle l'adresse de ton projet." };
-  if (text.length > 2000) return { ok: false, error: "Cette adresse est trop longue (2\u00a0000 caractères max). Colle un lien plus court." };
+  if (text.length > MAX_LINK) return { ok: false, error: TOO_LONG };
 
   // "localhost:3000" would otherwise parse as a URL whose scheme is "localhost:".
   const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text);
@@ -43,8 +45,11 @@ export function parseLink(input: string): ParsedLink {
   for (const key of [...url.searchParams.keys()]) {
     if (key.startsWith("utm_")) url.searchParams.delete(key);
   }
-  return { ok: true, url: url.href.replace(/^(https?:\/\/[^/]+)\/$/, "$1") };
+  const link = url.href.replace(/^(https?:\/\/[^/]+)\/$/, "$1");
+  return link.length > MAX_LINK ? { ok: false, error: TOO_LONG } : { ok: true, url: link };
 }
+
+export const asksToSignIn = (link: string) => /(^|[/_-])(log|sign)[-_]?in([/_-]|$)/i.test(new URL(link).pathname);
 
 export function kindOf(link: string): Kind {
   const { hostname, pathname } = new URL(link);

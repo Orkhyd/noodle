@@ -1,11 +1,11 @@
 import { type Browser, type BrowserContext, type BrowserContextOptions, chromium, type Page, type Response } from "playwright-core";
 import { startGuardProxy } from "./guard.ts";
-import { kindOf } from "./links.ts";
+import { asksToSignIn, kindOf } from "./links.ts";
 import { chooseMedia, type ImageType, type Media } from "./media.ts";
 import { createQueue } from "./queue.ts";
 
 export type Visit = { title: string; description: string; image: Buffer; media: Media[] };
-export type Visitor = (url: string, options?: { fresh?: boolean; by?: number }) => Promise<Visit | null>;
+export type Visitor = (url: string, options?: { fresh?: boolean; by?: number; patient?: boolean; starting?: () => void }) => Promise<Visit | null>;
 export type Converter = (image: Buffer, type: ImageType) => Promise<Buffer | null>;
 
 const WIDTH = 1280;
@@ -33,7 +33,8 @@ const clean = (value: unknown, max: number) =>
 
 export function createVisitor(options: { channel?: string; executablePath?: string }): {
   visit: Visitor;
-  opens: (url: string, by?: number) => Promise<boolean>;
+  isKnown: (url: string) => boolean;
+  opens: (url: string, by?: number) => Promise<boolean | null>;
   convert: Converter;
   close: () => Promise<void>;
 } {
@@ -163,9 +164,10 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
     return { title: title ?? "", description: clean(info.description, 240), image, media };
   }
 
-  async function queued<T>(url: string, by: number, use: Parameters<typeof load<T>>[1]): Promise<T | null> {
+  async function queued<T>(url: string, by: number, use: Parameters<typeof load<T>>[1], starting?: () => void): Promise<T | null> {
     const result = await queue.run(by, async () => {
       clearTimeout(idleTimer);
+      starting?.();
       return load(url, use).catch((error: Error) => {
         console.warn(`Preview failed for ${url}: ${error.message.split("\n")[0]}`);
         return null;
@@ -222,13 +224,13 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
   }
 
   return {
-    visit(url, { fresh = false, by = 0 } = {}) {
+    visit(url, { fresh = false, by = 0, patient = false, starting } = {}) {
       const now = Date.now();
       for (const [key, entry] of cache) if (now - entry.at > CACHE_MS) cache.delete(key);
       const known = cache.get(url);
       if (known && !fresh) return known.result;
-      if (queue.isFull()) return Promise.resolve(null);
-      const entry = { at: now, size: 0, result: queued(url, by, capture) };
+      if (!patient && queue.isFull()) return Promise.resolve(null);
+      const entry = { at: now, size: 0, result: queued(url, by, capture, starting) };
       cache.delete(url);
       cache.set(url, entry);
       void entry.result.then((visit) => {
@@ -243,7 +245,14 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
       });
       return entry.result;
     },
-    opens: async (url, by = 0) => !queue.isFull() && (await queued(url, by, async () => true)) === true,
+    isKnown(url) {
+      const known = cache.get(url);
+      return !!known && Date.now() - known.at <= CACHE_MS;
+    },
+    async opens(url, by = 0) {
+      if (queue.isFull()) return null;
+      return (await queued(url, by, async (page) => asksToSignIn(url) || !asksToSignIn(page.url()))) === true;
+    },
     convert,
     async close() {
       clearTimeout(idleTimer);

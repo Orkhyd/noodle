@@ -333,7 +333,7 @@ export function aiPage(options: { siteName: string; address: string; connections
         ? html`<h2>IA connectées</h2>
             <ul class="people">${connections.map(
               (connection) => html`<li>
-                <div><p><strong>${connection.name}</strong></p><p>Accès donné à ${placeOf(connection.redirect)}, dernière utilisation : ${shortDate(connection.usedAt, now)}</p></div>
+                <div><p><strong>${connection.name}</strong></p><p>Accès donné à ${placeOf(connection.redirect)}, dernière activité : ${shortDate(connection.usedAt, now)}</p></div>
                 <form method="post" action="/ia/${connection.id}/retirer"><button class="link" aria-label="Déconnecter ${connection.name}">Déconnecter</button></form>
               </li>`,
             )}</ul>`

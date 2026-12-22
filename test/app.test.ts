@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createECDH } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -32,15 +32,17 @@ function setup() {
     rmSync(shotsDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   });
   const clock = { now: Date.parse("2026-12-22T10:00:00+01:00") };
-  const web: { visits: number; reply: Visit | null | Promise<Visit | null>; hold?: Promise<void>; converting?: () => void } = { visits: 0, reply: { title: "Titre lu", description: "Phrase lue", image: Buffer.from("jpeg"), media: [] } };
-  const phone: { sent: (Message & { to: string })[]; answers: Delivery[] } = { sent: [], answers: [] };
+  const web: { visits: number; known: Set<string>; repo?: boolean | null; reply: Visit | null | Promise<Visit | null>; full?: boolean; hold?: Promise<void>; converting?: () => void } = { visits: 0, known: new Set(), reply: { title: "Titre lu", description: "Phrase lue", image: Buffer.from("jpeg"), media: [] } };
+  const phone: { sent: (Message & { to: string })[]; answers: Delivery[]; failing?: () => void } = { sent: [], answers: [] };
   const options = {
     store,
-    visit: async () => {
+    isKnown: (url: string) => web.known.has(url),
+    visit: async (_url: string, { starting }: { starting?: () => void } = {}) => {
+      if (!web.full) starting?.();
       web.visits++;
       return web.reply;
     },
-    opens: async () => (await web.reply) !== null,
+    opens: async () => (web.repo === undefined ? (await web.reply) !== null : web.repo),
     convert: async (image: Buffer) => {
       web.converting?.();
       await web.hold;
@@ -49,6 +51,7 @@ function setup() {
     signIn: pretendGoogle,
     push: async ({ endpoint }: Device, message: Message) => {
       const answer = phone.answers.shift() ?? "sent";
+      if (answer === "failed") phone.failing?.();
       if (answer === "sent") phone.sent.push({ ...message, to: endpoint.split("/").at(-1) ?? "" });
       return answer;
     },
@@ -615,6 +618,8 @@ test("the code of a project is offered to everybody, and its author is told when
   assert.deepEqual(JSON.parse((await zoe.send("/depot", { url: "github.com/zoe/jeu" })).body), { ouvert: true });
   web.reply = null;
   assert.deepEqual(JSON.parse((await zoe.send("/depot", { url: "github.com/zoe/jeu" })).body), { ouvert: false });
+  web.repo = null;
+  assert.deepEqual(JSON.parse((await zoe.send("/depot", { url: "github.com/zoe/jeu" })).body), { ouvert: null }, "nothing is said against a repository that was not opened");
   assert.equal((await zoe.send("/depot", { url: "localhost:3000" })).status, 400);
   assert.equal((await visitor().send("/depot", { url: "github.com/zoe/jeu" })).status, 403);
 
@@ -830,6 +835,10 @@ test("one person cannot keep the preview browser for themselves", async () => {
   const visits = web.visits;
   assert.equal((await zoe.send("/projet/1/version", { name: "2", changes: "Mieux" })).status, 303);
   assert.equal(web.visits, visits, "a version is announced all the same, without a new picture");
+  assert.equal((await zoe.send("/projet/1/modifier", { url: "a.fr", title: "A", codeUrl: "github.com/zoe/a" })).status, 303, "nor is the address of its code");
+  web.known.add("https://vu.fr");
+  assert.equal((await zoe.send("/lire", { url: "vu.fr" })).status, 200, "nor a site already seen");
+  assert.equal((await zoe.send("/ajouter", { url: "vu.fr", title: "Vu" })).status, 303);
   assert.equal((await tom.send("/lire", { url: "tom.fr" })).status, 200);
   clock.now += 11 * MINUTE;
   assert.equal((await zoe.send("/lire", { url: "trop.fr" })).status, 200);
@@ -859,6 +868,83 @@ test("a preview that stops the site is given up after a few starts", async () =>
   assert.equal(store.pendingShots().length, 1);
   for (let i = 0; i < 2; i++) restart();
   assert.equal(store.pendingShots().length, 0);
+});
+
+test("a preview that waits for its turn is not counted as a try", async () => {
+  const { visitor, store, web, restart } = setup();
+  web.reply = new Promise(() => {});
+  web.full = true;
+  const zoe = visitor();
+  await zoe.join("Zoé");
+  await zoe.send("/ajouter", { url: "a.fr", title: "A" });
+  for (let i = 0; i < 6; i++) restart();
+  assert.equal(store.pendingShots().length, 1);
+});
+
+test("the newest preview wins, and one of another site is not kept", async () => {
+  const { visitor, store, web, shotsDir } = setup();
+  const zoe = visitor();
+  await zoe.join("Zoé");
+  const seen = (image: string, media: Visit["media"] = []) => ({ title: "", description: "", image: Buffer.from(image), media });
+  web.reply = seen("premier", [{ image: Buffer.from("GIF8"), type: "gif", video: "" }]);
+  await zoe.send("/ajouter", { url: "a.fr", title: "A", image: picture("mienne") });
+  await settle();
+  const ends: ((visit: Visit | null) => void)[] = [];
+  const refresh = async () => {
+    web.reply = new Promise((done) => ends.push(done));
+    await zoe.send("/projet/1/apercu", {});
+  };
+  const shown = async () => (await zoe.send("/apercus/1")).body;
+  await refresh();
+  await refresh();
+  ends[0]?.(seen("ancien"));
+  await settle();
+  assert.deepEqual([await shown(), store.pendingShots().length], ["premier", 1], "the newest is still being taken");
+  ends[1]?.(seen("nouveau"));
+  await settle();
+  assert.deepEqual([await shown(), store.pendingShots().length], ["nouveau", 0]);
+  await refresh();
+  await refresh();
+  ends[3]?.(seen("dernier"));
+  await settle();
+  ends[2]?.(seen("trop tard"));
+  await settle();
+  assert.equal(await shown(), "dernier");
+
+  web.reply = null;
+  await zoe.send("/projet/1/modifier", { url: "a.fr", title: "Titre" });
+  assert.equal(await shown(), "dernier");
+  await zoe.send("/projet/1/modifier", { url: "autre.fr", title: "Titre" });
+  await settle();
+  assert.deepEqual([store.project(1)?.shotAt, store.project(1)?.media, store.pendingShots().length], [null, [], 0]);
+  assert.equal((await zoe.send("/apercus/1")).status, 404);
+  assert.equal((await zoe.send("/apercus/1/image")).body, "converti mienne", "the picture someone chose stays");
+  assert.equal(readdirSync(shotsDir).length, 1);
+});
+
+test("a picture that cannot be written is said, and the project is kept", async () => {
+  const { visitor, store, shotsDir } = setup();
+  const zoe = visitor();
+  await zoe.join("Zoé");
+  await zoe.send("/ajouter", { url: "a.fr", title: "A", image: picture("un") });
+  await settle();
+  const [own = ""] = readdirSync(shotsDir).filter((name) => readFileSync(join(shotsDir, name), "utf8") === "converti un");
+  unlinkSync(join(shotsDir, own));
+  mkdirSync(join(shotsDir, own, "occupe"), { recursive: true });
+  const reply = await zoe.send("/projet/1/modifier", { url: "a.fr", title: "Changé", image: picture("deux") });
+  assert.equal(reply.location, "/?fait=sans-image#projet-1");
+  assert.match((await zoe.send("/?fait=sans-image")).body, /Ton projet est enregistré, mais pas ton image/);
+  assert.equal(store.project(1)?.title, "Changé");
+  assert.deepEqual(readdirSync(shotsDir).filter((name) => name.startsWith(".")), [], "no draft is left");
+});
+
+test("a link that is too long is refused, not cut", async () => {
+  const { visitor, store } = setup();
+  const zoe = visitor();
+  await zoe.join("Zoé");
+  const long = `a.fr/${"x".repeat(2500)}`;
+  for (const link of [{ url: long, codeUrl: "" }, { url: "a.fr", codeUrl: long }]) assert.match((await zoe.send("/ajouter", { title: "A", ...link })).body, /trop longue/);
+  assert.equal(store.projects().length, 0);
 });
 
 test("a notice is one of ours, and pages with a name are not kept by caches", async () => {
@@ -1006,6 +1092,21 @@ test("a browser that is gone is forgotten; one that cannot be reached is tried a
   await settle();
   assert.deepEqual(phone.sent.map(({ to }) => to), ["occupe", "absent"]);
   assert.deepEqual(store.followers(1).map(({ endpoint }) => endpoint), [browser("occupe").endpoint, browser("absent").endpoint], "an address that still does not exist at the last try is forgotten");
+  assert.equal(store.versionsToNotify().length, 0);
+});
+
+test("whoever stops following while a notification is tried again does not get it", async () => {
+  const { follow, announce, phone, store, clock } = await withProject();
+  await follow("tom");
+  await follow("ines");
+  phone.answers = ["failed", "failed"];
+  phone.failing = () => {
+    store.unfollow(browser("tom").endpoint, 1);
+    store.follow(browser("lea"), 1, clock.now);
+  };
+  await announce("2");
+  await settle();
+  assert.deepEqual(phone.sent.map(({ to }) => to), ["ines"]);
   assert.equal(store.versionsToNotify().length, 0);
 });
 

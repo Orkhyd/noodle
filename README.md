@@ -75,7 +75,7 @@ everybody has to follow again.
 - Following belongs to one browser. Follow on the phone too to be notified there.
 - They need HTTPS, except on localhost.
 - On iPhone and iPad, the site must first be added to the home screen and opened from there.
-- A message that could not be delivered is tried again twice, and once more after a restart.
+- A message that could not be delivered is tried again twice. If the server stops meanwhile, it is sent at the next start.
 
 ## How AIs connect
 

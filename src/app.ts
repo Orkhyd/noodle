@@ -1,17 +1,17 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, getSignedCookie, setCookie, setSignedCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
-import type { Converter, Visitor } from "./browser.ts";
+import type { Converter, Visit, Visitor } from "./browser.ts";
 import { type Device, type Member, madeBy, type Project, type ProjectInput, type Store, type VersionInput } from "./db.ts";
 import { newAttempt, type SignIn } from "./google.ts";
 import { createLimit } from "./limits.ts";
-import { domainOf, parseLink } from "./links.ts";
+import { domainOf, MAX_LINK, parseLink } from "./links.ts";
 import { type Actions, createMcp } from "./mcp.ts";
 import { imageType, type MediaInfo } from "./media.ts";
 import { createOAuth, isApp } from "./oauth.ts";
@@ -61,6 +61,7 @@ const NOTICES = new Map(Object.entries({
   rejoint: "Tu fais maintenant partie du projet.",
   quitte: "C'est noté, tu ne fais pas partie de ce projet.",
   nom: "Ton prénom est changé.",
+  "sans-image": "Ton projet est enregistré, mais pas ton image : on n'a pas pu la garder. Modifie ton projet pour la renvoyer.",
 }));
 
 const EMPTY: ProjectInput = { url: "", title: "", description: "", madeWith: "", partners: "", codeUrl: "", tags: [] };
@@ -73,7 +74,8 @@ function sameText(given: string, expected: string): boolean {
 export function createApp(options: {
   store: Store;
   visit: Visitor;
-  opens: (url: string, by?: number) => Promise<boolean>;
+  isKnown: (url: string) => boolean;
+  opens: (url: string, by?: number) => Promise<boolean | null>;
   convert: Converter;
   signIn: SignIn;
   push: Push;
@@ -84,7 +86,7 @@ export function createApp(options: {
   /** Waits before trying again to reach a push service that did not answer. */
   retryAfter?: number[];
 }) {
-  const { store, visit, opens, convert, signIn, push, pushKey, config, now = Date.now, retryAfter = [10_000, 120_000] } = options;
+  const { store, visit, isKnown, opens, convert, signIn, push, pushKey, config, now = Date.now, retryAfter = [10_000, 120_000] } = options;
   mkdirSync(config.shotsDir, { recursive: true });
 
   const cookieKey = createHmac("sha256", store.secret()).update("google").digest("hex");
@@ -100,6 +102,7 @@ export function createApp(options: {
   }
   let stopped = false;
   const mayVisit = createLimit(MAX_VISITS, 10 * 60_000, now);
+  const mayOpen = (url: string, memberId: number) => isKnown(url) || mayVisit(memberId);
   const mayAnnounce = createLimit(MAX_ANNOUNCED, 24 * HOUR, now);
   const mayAddBrowser = createLimit(MAX_BROWSERS, HOUR, now);
   const mayUpload = createLimit(MAX_UPLOADS, 10 * 60_000, now);
@@ -112,16 +115,30 @@ export function createApp(options: {
     return !from || !!store.device(device.endpoint) || mayAddBrowser(from);
   };
 
+  const newestShot = new Map<number, symbol>();
+  let lastSave: Promise<void> = Promise.resolve();
   async function takeShot(id: number, fresh: boolean): Promise<void> {
     const project = store.project(id);
     if (!project) return;
-    store.shotStarted(id);
-    const result = await visit(project.url, { fresh, by: project.memberId }).catch(() => null);
+    const shot = Symbol();
+    newestShot.set(id, shot);
+    store.shotWanted(id);
+    const starting = () => {
+      if (!stopped) store.shotStarted(id);
+    };
+    const result = await visit(project.url, { fresh, by: project.memberId, patient: true, starting }).catch(() => null);
+    const saved = lastSave.then(() => (newestShot.get(id) === shot ? saveShot(id, result) : undefined));
+    lastSave = saved.catch(() => {}).then(() => {
+      if (newestShot.get(id) === shot) newestShot.delete(id);
+    });
+    return saved;
+  }
+  async function saveShot(id: number, result: Visit | null): Promise<void> {
     // Interrupted by a shutdown: it stays pending, and is taken again at the next start.
     if (stopped) return;
-    const current = store.project(id);
-    // Removed, or its address changed meanwhile: another capture is in charge.
-    if (!current || current.url !== project.url) return;
+    const project = store.project(id);
+    if (!project) return;
+    if (!result && !project.shotAt) await removePictures(id, [ownPath(id)]);
     if (result) {
       const files = result.media.map(({ image, type }, index) => ({ path: mediaPath(id, index, type), image }));
       await Promise.all([{ path: shotPath(id), image: result.image }, ...files].map(({ path, image }) => writeFile(path, image)));
@@ -137,15 +154,17 @@ export function createApp(options: {
       if (!stopped) store.shotDone(id, null);
     });
 
-  async function deliver(devices: Device[], message: Message, wanted: () => boolean): Promise<boolean> {
-    let waiting = devices;
+  async function deliver(recipients: () => Device[] | null, message: Message): Promise<boolean> {
+    let waiting = recipients() ?? [];
     for (const delay of [0, ...retryAfter]) {
       if (delay) await new Promise((done) => setTimeout(done, delay).unref());
       const failed: Device[] = [];
       for (let i = 0; i < waiting.length; i += PUSH_BATCH) {
         // Interrupted by a shutdown: it is sent again at the next start. Or announced by mistake, and removed.
-        if (stopped || !wanted()) return false;
-        const batch = waiting.slice(i, i + PUSH_BATCH);
+        if (stopped) return false;
+        const still = recipients()?.map(({ endpoint }) => endpoint);
+        if (!still) return false;
+        const batch = waiting.slice(i, i + PUSH_BATCH).filter(({ endpoint }) => still.includes(endpoint));
         const results = await Promise.all(batch.map((device) => push(device, message)));
         if (stopped) return false;
         batch.forEach((device, index) => {
@@ -173,23 +192,21 @@ export function createApp(options: {
       // If a restart sends it twice, the second one replaces the first.
       tag: `version-${version.id}`,
     };
-    if (await deliver(store.followers(project.id), message, () => !!store.version(versionId))) store.versionNotified(versionId);
+    if (await deliver(() => (store.version(versionId) ? store.followers(project.id) : null), message)) store.versionNotified(versionId);
   }
   const startNotifying = (versionId: number) =>
     void notify(versionId).catch((error) => console.error(`Notifications for version ${versionId} were not all sent`, error));
 
   const announceRequest = (member: Member) =>
     void deliver(
-      store.alertDevices(adminMember()?.id ?? 0),
+      () => (store.member(member.id)?.status === "waiting" ? store.alertDevices(adminMember()?.id ?? 0) : null),
       { title: `${member.fullName} veut rejoindre ${config.siteName}`, body: member.email, url: "/personnes", tag: `demande-${member.id}` },
-      () => store.member(member.id)?.status === "waiting",
     ).catch((error) => console.error(`The admin was not told about request ${member.id}`, error));
 
   const announceAcceptance = (id: number) =>
     void deliver(
-      store.alertDevices(id),
+      () => (store.member(id)?.status === "accepted" ? store.alertDevices(id) : null),
       { title: `${config.siteName} : ta demande est acceptée`, body: "Tu peux maintenant ajouter ton projet.", url: "/ajouter", tag: `acceptee-${id}` },
-      () => store.member(id)?.status === "accepted",
     )
       .then((done) => done && store.stopAlertsOf(id))
       .catch((error) => console.error(`Person ${id} was not told about being accepted`, error));
@@ -213,12 +230,12 @@ export function createApp(options: {
   function checkProject(input: Partial<Record<keyof ProjectInput, unknown>>, memberId: number, self?: Project, takenBy = alreadyThere): { values: ProjectInput; errors: FieldErrors } {
     const { tags, error } = input.tags === undefined && self ? { tags: self.tags } : readTags(input.tags, usedTags());
     const values: ProjectInput = {
-      url: text(input.url, 2000),
+      url: text(input.url, MAX_LINK + 1),
       title: text(input.title, 80),
       description: text(input.description, 240),
       madeWith: text(input.madeWith, 40),
       partners: text(input.partners, 120),
-      codeUrl: text(input.codeUrl, 2000),
+      codeUrl: text(input.codeUrl, MAX_LINK + 1),
       tags,
     };
     const errors: FieldErrors = error ? { tags: error } : {};
@@ -237,8 +254,7 @@ export function createApp(options: {
       else errors.codeUrl = code.error;
     }
     if (!self && store.countProjectsOf(memberId) >= MAX_PROJECTS) errors.url = `Tu as déjà ${MAX_PROJECTS} projets ici. Retires-en un pour en ajouter un autre.`;
-    const opened = values.url !== self?.url || values.codeUrl !== self.codeUrl;
-    if (opened && !Object.keys(errors).length && !mayVisit(memberId)) errors.url = TOO_MANY_VISITS;
+    if (values.url !== self?.url && !Object.keys(errors).length && !mayOpen(values.url, memberId)) errors.url = TOO_MANY_VISITS;
     return { values, errors };
   }
 
@@ -285,7 +301,7 @@ export function createApp(options: {
       store.remove(project.id);
       await removePictures(project.id);
     },
-    opens,
+    opens: async (url, memberId) => (mayVisit(memberId) ? opens(url, memberId) : null),
   };
 
   const mayUse = (memberId: number) => {
@@ -540,6 +556,7 @@ export function createApp(options: {
     if (request.step === "stop") return page(c, "Connexion impossible", messagePage("Connexion impossible.", request.error), 400);
     const address = `/autoriser${new URL(c.req.url).search}`;
     const session = c.get("session");
+    if (!session && address.length > MAX_NEXT) return page(c, "Connecte-toi d'abord", messagePage("Connecte-toi d'abord.", "La demande de ton IA est trop longue pour attendre ta connexion. Connecte-toi ici, puis recommence depuis ton IA."), 400);
     if (!session) return c.redirect(`/connexion?suite=${encodeURIComponent(address)}`);
     c.set("leadsTo", goesTo(request.asked.redirect));
     return page(c, "Connecter ton IA", consentPage({ siteName: config.siteName, address, client: request.asked.client.name, redirect: request.asked.redirect, name: session.name }));
@@ -575,7 +592,7 @@ export function createApp(options: {
     const session = c.get("session");
     if (!session) return c.redirect("/connexion?suite=/ia");
     c.header("Cache-Control", "no-store");
-    return page(c, "Connecter ton IA", aiPage({ siteName: config.siteName, address: oauth.resource, connections: store.connectionsOf(session.id), now: now() }));
+    return page(c, "Connecter ton IA", aiPage({ siteName: config.siteName, address: oauth.resource, connections: oauth.connectionsOf(session.id), now: now() }));
   });
 
   app.post("/ia/:id{[0-9]+}/retirer", (c) => {
@@ -635,10 +652,19 @@ export function createApp(options: {
     return { values, team, errors: error ? { image: error } : {} };
   }
 
-  async function keepImage(id: number, image: Buffer | undefined) {
-    if (!image) return;
-    await writeFile(ownPath(id), image);
-    store.setOwnImage(id, now());
+  async function keepImage(id: number, image: Buffer | undefined): Promise<boolean> {
+    if (!image) return true;
+    const draft = join(config.shotsDir, `.${randomUUID()}`);
+    try {
+      await writeFile(draft, image);
+      await rename(draft, ownPath(id));
+      store.setOwnImage(id, now());
+      return true;
+    } catch (error) {
+      console.error(`The image of project ${id} could not be saved`, error);
+      await rm(draft, { force: true }).catch(() => {});
+      return false;
+    }
   }
 
   app.get("/ajouter", (c) => {
@@ -655,8 +681,8 @@ export function createApp(options: {
     if (Object.keys(errors).length) return page(c, "Ajouter un projet", form(c, { values, errors, team }), 400);
     const id = actions.add(values, session.id);
     if (team) store.setTeam(id, team);
-    await keepImage(id, sent.image);
-    return c.redirect(`/?fait=ajoute#projet-${id}`, 303);
+    const kept = await keepImage(id, sent.image);
+    return c.redirect(`/?fait=${kept ? "ajoute" : "sans-image"}#projet-${id}`, 303);
   });
 
   /** Called while the form is being filled in: visits the site and suggests a title and description. */
@@ -668,7 +694,7 @@ export function createApp(options: {
     if (!link.ok) return c.json({ error: link.error }, 400);
     const taken = store.projectByUrl(link.url);
     if (taken && taken.id !== Number(body.projet)) return c.json({ error: alreadyThere(taken) }, 409);
-    if (!mayVisit(session.id)) return c.json({ error: TOO_MANY_VISITS }, 429);
+    if (!mayOpen(link.url, session.id)) return c.json({ error: TOO_MANY_VISITS }, 429);
     const result = await visit(link.url, { by: session.id }).catch(() => null);
     return c.json({
       domain: domainOf(link.url),
@@ -684,7 +710,7 @@ export function createApp(options: {
     const link = parseLink(String((await c.req.parseBody()).url ?? ""));
     if (!link.ok) return c.json({ error: link.error }, 400);
     if (!mayVisit(session.id)) return c.json({ error: TOO_MANY_VISITS }, 429);
-    return c.json({ ouvert: await opens(link.url, session.id).catch(() => false) });
+    return c.json({ ouvert: await opens(link.url, session.id).catch(() => null) });
   });
 
   // --- One project -------------------------------------------------------------------------------
@@ -743,8 +769,8 @@ export function createApp(options: {
     }
     actions.change(project, values);
     if (team) store.setTeam(project.id, team);
-    await keepImage(project.id, sent.image);
-    return c.redirect(`/?fait=modifie#projet-${project.id}`, 303);
+    const kept = await keepImage(project.id, sent.image);
+    return c.redirect(`/?fait=${kept ? "modifie" : "sans-image"}#projet-${project.id}`, 303);
   });
 
   app.post("/projet/:id{[0-9]+}/apercu", (c) => {

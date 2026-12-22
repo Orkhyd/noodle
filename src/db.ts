@@ -304,7 +304,8 @@ export function openStore(path: string) {
     },
     update(id: number, input: ProjectInput) {
       db.prepare(
-        "UPDATE projects SET url = ?, title = ?, description = ?, made_with = ?, partners = ?, code_url = ?, tags = ? WHERE id = ?",
+        `UPDATE projects SET shot_at = IIF(url = ?1, shot_at, NULL), media = IIF(url = ?1, media, '[]'),
+           url = ?1, title = ?2, description = ?3, made_with = ?4, partners = ?5, code_url = ?6, tags = ?7 WHERE id = ?8`,
       ).run(input.url, input.title, input.description, input.madeWith, input.partners, input.codeUrl, JSON.stringify(input.tags), id);
     },
     setOwnImage(id: number, at: number | null) {
@@ -390,6 +391,9 @@ export function openStore(path: string) {
       db.prepare("DELETE FROM connections WHERE id = ? AND member_id = ?").run(id, memberId);
     },
 
+    shotWanted(id: number) {
+      db.prepare("UPDATE projects SET shot_pending = 1 WHERE id = ? AND shot_pending = 0").run(id);
+    },
     shotStarted(id: number) {
       db.prepare("UPDATE projects SET shot_pending = shot_pending + 1 WHERE id = ?").run(id);
     },

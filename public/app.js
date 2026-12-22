@@ -121,14 +121,16 @@ for (const shot of $$("[data-pending]")) {
   const id = shot.dataset.pending;
   let tries = 0;
   const check = async () => {
-    const state = await fetch(`/projet/${id}/etat`).then((reply) => reply.json(), () => ({ pending: true }));
+    const state = await fetch(`/projet/${id}/etat`).then((reply) => reply.json()).catch(() => ({ pending: true }));
+    const note = $(".shot-note", shot);
     if (state.pending) {
       if (++tries < 60) setTimeout(check, 2000);
+      else note?.replaceWith(Object.assign(note.cloneNode(), { textContent: "L'aperçu prend du temps. Recharge la page un peu plus tard." }));
       return;
     }
-    $(".shot-note", shot)?.remove();
+    note?.remove();
     const card = shot.closest(".card");
-    if (state.media.length) card.dataset.media = JSON.stringify(state.media);
+    card.dataset.media = JSON.stringify(state.media);
     if (state.shotAt) showImage(shot, `/apercus/${id}?v=${state.shotAt}`);
   };
   setTimeout(check, 1500);
@@ -181,7 +183,7 @@ if (form) {
     if (result.error) showError(result.error, codeUrl);
     if (result.ouvert) note.textContent = "Tout le monde peut ouvrir ce dépôt.";
     else if (result.ouvert === false) note.textContent = "On n'a pas pu ouvrir ce dépôt. S'il est privé, rends-le public, sinon les autres tomberont sur une erreur.";
-    else note.textContent = "";
+    else note.textContent = result.ouvert === null ? "On n'a pas pu vérifier ce dépôt pour l'instant. Assure-toi qu'il est public." : "";
   };
 
   const read = async () => {
@@ -218,7 +220,7 @@ if (form) {
         showImage(shot, result.image);
         status.textContent = "Voilà l'aperçu de ta carte. Tu peux changer le titre et la phrase.";
       } else {
-        status.textContent = "Ce site ne se laisse pas photographier. Ajoute une image, sinon ta carte affichera son titre.";
+        status.textContent = "On n'a pas pu photographier ce site. Ajoute une image, sinon ta carte affichera son titre.";
       }
     } catch (error) {
       if (error.name !== "AbortError") status.textContent = "L'aperçu n'a pas pu être chargé. Tu peux quand même ajouter ton projet.";

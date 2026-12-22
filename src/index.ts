@@ -43,6 +43,7 @@ const pushKeys = JSON.parse(store.setting("push", () => JSON.stringify(newPushKe
 const { app, resume, stop } = createApp({
   store,
   visit: visitor.visit,
+  isKnown: visitor.isKnown,
   opens: visitor.opens,
   convert: visitor.convert,
   signIn,

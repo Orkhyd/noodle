@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { kindOf, parseLink } from "../src/links.ts";
+import { asksToSignIn, kindOf, parseLink } from "../src/links.ts";
 import { chooseMedia, imageType, videoOf } from "../src/media.ts";
 
 const url = (input: string) => {
@@ -25,6 +25,19 @@ test("the same project pasted in different ways gives the same link", () => {
 test("a dot at the end of a name changes nothing", () => {
   assert.deepEqual(parseLink("https://a.fr./x"), { ok: true, url: "https://a.fr/x" });
   for (const local of ["http://localhost.", "http://tower.local./", "http://192.168.1.1./"]) assert.equal(parseLink(local).ok, false, local);
+});
+
+test("a link that is too long is refused, also once written in full", () => {
+  assert.equal(parseLink(`https://a.fr/${"x".repeat(1987)}`).ok, true);
+  for (const long of [`https://a.fr/${"x".repeat(1988)}`, `https://a.fr/${"é".repeat(500)}`]) {
+    const link = parseLink(long);
+    assert.match(link.ok ? "" : link.error, /trop longue/);
+  }
+});
+
+test("a page that asks to sign in is told apart from a project", () => {
+  for (const page of ["https://gitlab.com/users/sign_in", "https://a.fr/login", "https://a.fr/auth/signin?next=/x", "https://a.fr/log-in/"]) assert.equal(asksToSignIn(page), true, page);
+  for (const page of ["https://github.com/zoe/jeu", "https://a.fr/blogin", "https://a.fr/designing", "https://a.fr/?next=/login"]) assert.equal(asksToSignIn(page), false, page);
 });
 
 test("paths, queries and hash routes are kept", () => {

@@ -14,7 +14,7 @@ export type Actions = {
   removeVersion: (project: Project, versionId: number) => void;
   refresh: (project: Project, memberId: number) => boolean;
   remove: (project: Project) => Promise<void>;
-  opens: (url: string, by: number) => Promise<boolean>;
+  opens: (url: string, by: number) => Promise<boolean | null>;
 };
 
 const INSTRUCTIONS = `Noodle is the page where a class shows its projects: websites, games, Claude artifacts, code repositories.
@@ -84,7 +84,7 @@ export function createMcp({ actions, siteName, siteUrl }: { actions: Actions; si
   }
 
   async function codeWarning(codeUrl: string, memberId: number): Promise<string> {
-    if (!codeUrl || (await actions.opens(codeUrl, memberId).catch(() => false))) return "";
+    if (!codeUrl || (await actions.opens(codeUrl, memberId).catch(() => null)) !== false) return "";
     return `\nWarning: ${codeUrl} does not open for everybody. Tell the person: the repository may be private, or the address wrong.`;
   }
 

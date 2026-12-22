@@ -15,6 +15,7 @@ const IDLE_LIFE = 90 * 24 * 60 * MINUTE;
 const RETRY_GRACE = MINUTE;
 const MAX_CLIENT = 800;
 const MAX_CODES = 10;
+const VERIFIER = /^[\w.~-]{43,128}$/;
 const APP_SCHEMES = ["cursor:", "vscode:", "vscode-insiders:", "windsurf:"];
 const LOOPBACK = ["localhost", "127.0.0.1"];
 
@@ -68,6 +69,7 @@ export function createOAuth(options: { store: Store; siteUrl: string; mayUse: (m
     return url.href;
   }
 
+  const isOver = ({ usedAt }: { usedAt: number }) => now() - usedAt > IDLE_LIFE;
   const refused = (error: string, description: string): Reply => ({ status: 400, body: { error, error_description: description } });
   const isResource = (value: string | undefined) => !value || value.replace(/\/$/, "") === resource;
 
@@ -93,8 +95,9 @@ export function createOAuth(options: { store: Store; siteUrl: string; mayUse: (m
       store.disconnect(asked.connectionId, asked.memberId);
       return invalid;
     }
-    const challenge = createHash("sha256").update(form.code_verifier ?? "").digest("base64url");
-    const matches = asked.client.id === form.client_id && challenge === asked.challenge && (form.redirect_uri === undefined || form.redirect_uri === asked.redirect);
+    const verifier = form.code_verifier ?? "";
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const matches = VERIFIER.test(verifier) && asked.client.id === form.client_id && challenge === asked.challenge && (form.redirect_uri === undefined || form.redirect_uri === asked.redirect);
     if (!matches || asked.expires < now() || !mayUse(asked.memberId)) return invalid;
     asked.connectionId = store.connect(asked.memberId, asked.client, asked.redirect, now());
     asked.state = "";
@@ -107,7 +110,7 @@ export function createOAuth(options: { store: Store; siteUrl: string; mayUse: (m
     const connection = id === undefined ? undefined : store.connection(id);
     if (!connection || turn === undefined || connection.clientId !== form.client_id) return invalid;
     if (!mayUse(connection.memberId)) return invalid;
-    if (now() - connection.usedAt > IDLE_LIFE) {
+    if (isOver(connection)) {
       store.disconnect(connection.id, connection.memberId);
       return invalid;
     }
@@ -188,6 +191,8 @@ export function createOAuth(options: { store: Store; siteUrl: string; mayUse: (m
       if (form.grant_type === "refresh_token") return renew(form);
       return refused("unsupported_grant_type", "Use authorization_code or refresh_token.");
     },
+
+    connectionsOf: (memberId: number) => store.connectionsOf(memberId).filter((connection) => !isOver(connection)),
 
     authenticate(header: string | undefined): Access | null {
       const [id, expires] = open<[number, number]>("access", /^Bearer +(\S+)$/i.exec(header ?? "")?.[1] ?? "") ?? [];

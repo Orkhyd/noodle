@@ -99,7 +99,7 @@ function start() {
       }
     } else {
       const pending = card.querySelector(".shot-note");
-      picture.append(make("strong", "", { textContent: link.textContent }), make("span", "", { textContent: pending ? "Aperçu en cours…" : "Ce site bloque l'aperçu. Ouvre-le pour le voir." }));
+      picture.append(make("strong", "", { textContent: link.textContent }), make("span", "", { textContent: pending?.textContent ?? "Pas d'aperçu pour ce site. Ouvre-le pour le voir." }));
       target.splice(0, 3, ...paletteOf(getComputedStyle(card.querySelector(".shot")).getPropertyValue("--tint"), pen));
     }
     const scroller = media.length ? carousel(media, link.textContent) : make("div", "scroller");

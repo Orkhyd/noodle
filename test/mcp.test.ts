@@ -17,13 +17,14 @@ function setup() {
   const shotsDir = mkdtempSync(join(tmpdir(), "noodle-"));
   const store = openStore(":memory:");
   const clock = { now: Date.parse("2026-12-22T10:00:00+01:00") };
-  const web = { codeOpens: true, visits: [] as string[] };
+  const web = { codeOpens: true as boolean | null, visits: [] as string[] };
   const { app, stop } = createApp({
     store,
     visit: async (url) => {
       web.visits.push(url);
       return { title: "", description: "", image: Buffer.from("jpeg"), media: [] };
     },
+    isKnown: () => false,
     opens: async () => web.codeOpens,
     convert: async () => null,
     signIn: { address: ({ state }) => `https://google.test/?state=${state}`, identify: async ({ code }) => ({ googleId: code, email: `${code}@exemple.fr`, name: code, familyName: "" }) },
@@ -127,6 +128,11 @@ test("someone who is not signed in comes back to the authorisation after Google"
   assert.equal(away, `/connexion?suite=${encodeURIComponent(wanted)}`);
   assert.ok((await laptop.send(away)).body.includes(`suite=${encodeURIComponent(wanted)}`));
   assert.equal((await laptop.google("zoe", wanted)).location, wanted);
+  const long = ask(client_id, { state: "s".repeat(3000) });
+  assert.equal((await laptop.send(long)).status, 200);
+  const lost = await browser().send(long);
+  assert.equal(lost.status, 400);
+  assert.match(lost.body, /Connecte-toi ici, puis recommence depuis ton IA/, "too long to be kept during the sign-in: better said than lost");
 
   const page = await laptop.send(wanted);
   assert.match(page.body, /Claude[\s\S]*<strong>claude\.ai<\/strong>/);
@@ -187,9 +193,15 @@ test("a code works once, for the AI that asked for it, and not for long", async 
   assert.equal((await redeem(client_id, code, { code_verifier: "w".repeat(50) })).body.error, "invalid_grant");
   assert.equal((await redeem(client_id, code, { redirect_uri: "https://pirate.fr" })).body.error, "invalid_grant");
   assert.equal((await redeem(other, code)).body.error, "invalid_grant");
+  for (const code_challenge of ["court", `${"é".repeat(50)}`]) {
+    const odd = createHash("sha256").update(code_challenge).digest("base64url");
+    const given = new URL((await zoe.send(ask(client_id, { code_challenge: odd }), { reponse: "oui" })).location).searchParams.get("code") ?? "";
+    assert.equal((await redeem(client_id, given, { code_verifier: code_challenge })).body.error, "invalid_grant", "a key that is too simple is refused");
+  }
+  assert.equal((await redeem(client_id, code, { resource: "https://ailleurs.fr/mcp" })).body.error, "invalid_target");
   assert.equal((await redeem(client_id, "inconnu")).body.error, "invalid_grant");
 
-  const { access_token = "" } = (await redeem(client_id, code)).body;
+  const { access_token = "" } = (await redeem(client_id, code, { resource: `${SITE}/mcp` })).body;
   assert.equal((await post(access_token, "tools/list")).status, 200);
   const waiting: string[] = [];
   for (let i = 0; i < 11; i++) waiting.push(await codeFor(zoe, client_id));
@@ -333,6 +345,17 @@ test("access ends when the person cuts it or when the admin removes them", async
   store.decide(2, "refused");
   assert.equal((await post(tom.access, "tools/list")).status, 401);
   assert.equal((await renew(tom.client_id, tom.refresh)).status, 400);
+});
+
+test("an AI that has not come back for ninety days is no longer shown as connected", async () => {
+  const { connect, renew, clock } = setup();
+  const { person, client_id, refresh } = await connect("zoe");
+  const shown = async () => (await person.send("/ia")).body.includes("IA connectées");
+  clock.now += 89 * 24 * 60 * MINUTE;
+  assert.equal(await shown(), true);
+  clock.now += 2 * 24 * 60 * MINUTE;
+  assert.equal(await shown(), false);
+  assert.equal((await renew(client_id, refresh)).status, 400);
 });
 
 test("someone keeps at most twenty connections", () => {

@@ -68,6 +68,7 @@ test("a new address that changes something is closed to people who may not use i
   const { app, stop } = createApp({
     store,
     visit: async () => null,
+    isKnown: () => false,
     opens: async () => false,
     convert: async () => null,
     signIn: { address: ({ state }) => `https://google.test/?state=${state}`, identify: async ({ code }) => ({ googleId: code, email: `${code}@exemple.fr`, name: code, familyName: "" }) },
