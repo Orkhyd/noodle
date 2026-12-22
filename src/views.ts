@@ -41,8 +41,8 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#121214">
   <title>${page.title ? `${page.title} · ${site.name}` : site.name}</title>
-  <link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/icon-192.png?v=2">
+  <link rel="icon" href="/favicon.svg?v=3" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png?v=3">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
@@ -52,7 +52,7 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
 <body>
   <a class="skip" href="#main">Aller au contenu</a>
   <header class="top">
-    <a class="brand" href="/"><img src="/favicon.svg?v=2" alt="" width="34" height="34">${site.name}</a>
+    <a class="brand" href="/"><img src="/favicon.svg?v=3" alt="" width="34" height="34">${site.name}</a>
     ${site.className ? html`<span class="class-name">${site.className}</span>` : ""}
     <div class="top-actions">
       <nav class="menu" aria-label="Menu">${menu(viewer, here)}</nav>
