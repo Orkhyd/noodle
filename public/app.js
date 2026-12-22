@@ -3,6 +3,27 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
+const brand = $(".brand");
+const TAPS = 5;
+const PAUSE = 450;
+let taps = 0;
+let reload;
+brand.addEventListener("click", async (event) => {
+  if (location.pathname !== "/" || location.search || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  event.preventDefault();
+  if (taps === TAPS) return $(".soup")?.click();
+  const count = ++taps;
+  clearTimeout(reload);
+  if (count < TAPS) reload = setTimeout(() => location.assign("/"), PAUSE);
+  try {
+    const { poke } = await import("/soup.js");
+    await poke(brand, count / TAPS);
+    if (count === TAPS) taps = 0;
+  } catch {
+    location.assign("/");
+  }
+});
+
 // --- Search and filters ---------------------------------------------------------------------------
 
 const search = $("#search");

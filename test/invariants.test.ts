@@ -143,6 +143,12 @@ test("the bars of a phone take the colour of the page", async () => {
   }
 });
 
+test("the bowl can leave the logo", () => {
+  for (const part of ["bowl", "noodles"]) {
+    assert.match(read("public/favicon.svg"), new RegExp(`<g id="${part}"><path `), `public/favicon.svg: keep the group "${part}" of assets/icon.svg. public/soup.js looks for it when someone taps the logo five times.`);
+  }
+});
+
 test("a link to the site shows a card on Discord", () => {
   const views = read("src/views.ts");
   const content = (key: string) => [...views.matchAll(new RegExp(`<meta (?:name|property)="${key}"[^>]* content="([^"]*)"`, "g"))].map(([, value = ""]) => value);
