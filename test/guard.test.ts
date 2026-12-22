@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import net from "node:net";
 import { after, test } from "node:test";
-import { isPublicIPv4, resolvePublic, startGuardProxy } from "../src/guard.ts";
+import { isPublicIPv4, ownAddressCheck, resolvePublic, resolveWith, startGuardProxy } from "../src/guard.ts";
 
 test("private, local and reserved addresses are not public", () => {
   for (const address of ["127.0.0.1", "10.1.2.3", "172.17.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "100.100.1.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "::1", "tower"]) {
@@ -15,6 +15,46 @@ test("names and literals pointing inside are refused", async () => {
   for (const host of ["localhost", "127.0.0.1", "[::1]", "[::ffff:127.0.0.1]", "[2a01:e0a::1]"]) {
     await assert.rejects(resolvePublic(host), /Refused/, host);
   }
+});
+
+test("the public address of the house is refused: its router and its open ports answer from inside", async () => {
+  const resolve = resolveWith(async (address) => address === "93.184.216.34");
+  await assert.rejects(resolve("93.184.216.34"), /Refused/);
+  assert.equal(await resolve("93.184.216.35"), "93.184.216.35");
+});
+
+test("online, no site is opened while the public address of the house is unknown", async () => {
+  const clock = { now: 1 };
+  let known = "";
+  const ask = async () => known || Promise.reject(new Error("no answer"));
+  const strict = ownAddressCheck(ask, true, () => clock.now);
+  assert.equal(await strict("1.1.1.1"), true);
+  assert.equal(await ownAddressCheck(ask, false, () => clock.now)("1.1.1.1"), false);
+  known = "93.184.216.34";
+  clock.now += 31_000;
+  assert.deepEqual([await strict("1.1.1.1"), await strict("93.184.216.34")], [false, true]);
+  known = "93.184.216.35";
+  clock.now += 6 * 60_000;
+  assert.deepEqual([await strict("1.1.1.1"), await strict("93.184.216.35")], [false, true], "it is asked again: a house changes address");
+  known = "";
+  clock.now += 6 * 60_000;
+  assert.deepEqual([await strict("1.1.1.1"), await strict("93.184.216.35")], [false, true], "what was known stays known for a while");
+  clock.now += 31 * 60_000;
+  assert.equal(await strict("1.1.1.1"), true, "but not for ever: the house may have changed address");
+});
+
+test("a site that answers nonsense does not stop the server", async () => {
+  const answers = ["HTTP/1.1 000 x\r\n\r\n", "HTTP/1.1 099 x\r\nContent-Length: 0\r\n\r\n", "HTTP/1.1 101 x\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n", "HTTP/1.1 101 x\r\n\r\n", "nonsense\r\n\r\n", ""];
+  const odd = net.createServer((socket) => {
+    socket.on("error", () => {});
+    socket.once("data", () => socket.end(answers.shift() ?? ""));
+  });
+  await new Promise<void>((done) => odd.listen(0, "127.0.0.1", done));
+  after(() => odd.close());
+  const proxy = await startGuardProxy(async () => "127.0.0.1");
+  after(proxy.close);
+  const { port } = odd.address() as net.AddressInfo;
+  while (answers.length) assert.equal(await throughProxy(proxy.url, `http://exemple.fr:${port}/`), 502);
 });
 
 // A stand-in for a service on the home network.

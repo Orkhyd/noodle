@@ -65,8 +65,11 @@ const VERSIONS = "SELECT id, project_id AS projectId, name, changes, created_at 
 const CONNECTIONS = `SELECT id, member_id AS memberId, client_id AS clientId, name, redirect, turn,
   created_at AS createdAt, renewed_at AS renewedAt, used_at AS usedAt FROM connections`;
 const MAX_CONNECTIONS = 20;
+const MAX_SESSIONS = 20;
+const MAX_SHOT_TRIES = 3;
 /** Far more than a class needs: only there to stop someone from filling the disk. */
 const MAX_DEVICES = 5000;
+const KEPT_FOR_ALERTS = 500;
 
 export function openStore(path: string) {
   const db = new DatabaseSync(path);
@@ -144,6 +147,12 @@ export function openStore(path: string) {
       renewed_at INTEGER NOT NULL,
       used_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      token_hash TEXT NOT NULL UNIQUE,
+      member_id INTEGER NOT NULL REFERENCES members(id),
+      created_at INTEGER NOT NULL
+    );
   `);
 
   const has = (table: string, column: string) => !!db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, column);
@@ -193,10 +202,10 @@ export function openStore(path: string) {
     return rows.map((member) => ({ ...member, name: names.get(member.id) ?? member.name }));
   }
 
-  function addDevice({ endpoint, p256dh, auth }: Device, now: number): boolean {
+  function addDevice({ endpoint, p256dh, auth }: Device, now: number, room = MAX_DEVICES): boolean {
     const known = db.prepare("SELECT 1 FROM devices WHERE endpoint = ?").get(endpoint);
     const { count } = db.prepare("SELECT COUNT(*) AS count FROM devices").get() as { count: number };
-    if (!known && count >= MAX_DEVICES) return false;
+    if (!known && count >= room) return false;
     db.prepare(
       `INSERT INTO devices (endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?)
        ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth`,
@@ -235,6 +244,17 @@ export function openStore(path: string) {
       }
       return readMembers("WHERE google_id = ?", person.googleId)[0]!;
     },
+    openSession(memberId: number, tokenHash: string, now: number) {
+      db.prepare("INSERT INTO sessions (token_hash, member_id, created_at) VALUES (?, ?, ?)").run(tokenHash, memberId, now);
+      db.prepare("DELETE FROM sessions WHERE member_id = ?1 AND id NOT IN (SELECT id FROM sessions WHERE member_id = ?1 ORDER BY id DESC LIMIT ?2)").run(memberId, MAX_SESSIONS);
+    },
+    memberOfSession(tokenHash: string, since: number): Member | undefined {
+      const session = db.prepare("SELECT member_id AS id FROM sessions WHERE token_hash = ? AND created_at > ?").get(tokenHash, since) as { id: number } | undefined;
+      return session && readMembers("WHERE id = ?", session.id)[0];
+    },
+    closeSession(tokenHash: string) {
+      db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+    },
     member: (id: number) => readMembers("WHERE id = ?", id)[0],
     memberByGoogleId: (googleId: string) => readMembers("WHERE google_id = ?", googleId)[0],
     memberByEmail: (email: string) => readMembers("WHERE email = ?", email)[0],
@@ -262,8 +282,16 @@ export function openStore(path: string) {
 
     projects: () => read("ORDER BY p.created_at DESC, p.id DESC"),
     project: (id: number) => read("WHERE p.id = ?", id)[0],
+    countProjectsOf: (memberId: number) => (db.prepare("SELECT COUNT(*) AS count FROM projects WHERE member_id = ?").get(memberId) as { count: number }).count,
     projectByUrl: (url: string) => read("WHERE p.url = ?", url)[0],
-    pendingShots: () => read("WHERE p.shot_pending = 1"),
+    picturesOf(id: number): Pick<Project, "shotAt" | "ownImageAt" | "media"> | undefined {
+      const row = db.prepare("SELECT shot_at AS shotAt, own_image_at AS ownImageAt, media FROM projects WHERE id = ?").get(id);
+      return row && ({ ...row, media: JSON.parse(String(row.media)) } as Pick<Project, "shotAt" | "ownImageAt" | "media">);
+    },
+    pendingShots: () => read("WHERE p.shot_pending > 0"),
+    abandonShots() {
+      db.prepare("UPDATE projects SET shot_pending = 0 WHERE shot_pending > ?").run(MAX_SHOT_TRIES);
+    },
 
     add(input: ProjectInput, memberId: number, now: number): number {
       const result = db
@@ -313,7 +341,7 @@ export function openStore(path: string) {
       return true;
     },
     alert(device: Device, memberId: number, now: number): boolean {
-      if (!addDevice(device, now)) return false;
+      if (!addDevice(device, now, MAX_DEVICES + KEPT_FOR_ALERTS)) return false;
       db.prepare("INSERT OR REPLACE INTO request_alerts SELECT id, ? FROM devices WHERE endpoint = ?").run(memberId, device.endpoint);
       return true;
     },
@@ -325,6 +353,7 @@ export function openStore(path: string) {
       db.prepare("DELETE FROM request_alerts WHERE member_id = ?").run(memberId);
       forgetIdleDevices();
     },
+    device: (endpoint: string) => db.prepare("SELECT endpoint, p256dh, auth FROM devices WHERE endpoint = ?").get(endpoint) as unknown as Device | undefined,
     alerted: (endpoint: string) =>
       !!db.prepare("SELECT 1 FROM request_alerts a JOIN devices d ON d.id = a.device_id WHERE d.endpoint = ?").get(endpoint),
     alertDevices: (memberId: number) =>
@@ -362,7 +391,7 @@ export function openStore(path: string) {
     },
 
     shotStarted(id: number) {
-      db.prepare("UPDATE projects SET shot_pending = 1 WHERE id = ?").run(id);
+      db.prepare("UPDATE projects SET shot_pending = shot_pending + 1 WHERE id = ?").run(id);
     },
     /** `at` is null when the site could not be captured: the previous preview, if any, is kept. */
     shotDone(id: number, at: number | null, media: MediaInfo[] = []) {

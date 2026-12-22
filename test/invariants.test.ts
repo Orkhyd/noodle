@@ -49,6 +49,16 @@ test("addresses typed by visitors are only opened through the guard", () => {
   }
 });
 
+test("the preview browser keeps its sandbox", () => {
+  assert.match(read("src/browser.ts"), /chromiumSandbox: true/, "src/browser.ts: keep chromiumSandbox. Without it, a flaw in Chromium gives a linked page the database and the home network.");
+  assert.match(read("src/browser.ts"), /env: Object\.fromEntries\([^\n]*!PRIVATE_SETTING\.test\(name\)/, "src/browser.ts: do not hand the keys of the site to Chromium.");
+  assert.match(read("docker-compose.yml"), /- seccomp:chromium-seccomp\.json/, "docker-compose.yml: keep the seccomp profile, Chromium cannot start its sandbox without it.");
+  const [rule] = JSON.parse(read("chromium-seccomp.json")).syscalls;
+  assert.deepEqual([...rule.names].sort(), ["chroot", "clone", "setns", "unshare"], "chromium-seccomp.json: the sandbox needs these calls.");
+  assert.match(read("deploy.sh"), /tar -cz [^|]*chromium-seccomp\.json/, "deploy.sh: send chromium-seccomp.json, or the container does not start.");
+  assert.match(read("deploy.sh"), /node src\/check\.ts && docker compose up/, "deploy.sh: try the preview browser before replacing the site. Without it, a sandbox that does not start is only seen at the next project.");
+});
+
 test("a new address that changes something is closed to people who may not use it", async () => {
   const OPEN = ["/quitter", "/theme", "/abonnements", "/abonnements/liste", "/oauth/inscription", "/oauth/jeton"];
   const FOR_PEOPLE_WHO_WAIT = ["/connexion/alertes"];

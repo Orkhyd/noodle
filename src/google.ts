@@ -9,6 +9,7 @@ export type SignIn = {
 
 const SIGN_IN_PAGE = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKENS = "https://oauth2.googleapis.com/token";
+const NO_NAME = "Sans prénom";
 const ISSUERS = ["https://accounts.google.com", "accounts.google.com"];
 
 export const newAttempt = () => ({ state: randomBytes(24).toString("base64url"), verifier: randomBytes(48).toString("base64url") });
@@ -68,11 +69,15 @@ export function createGoogle(options: {
         claims.sub !== "";
       const email = tidy(claims.email, 254).toLowerCase();
       if (!valid || !email) return null;
+      const [first = "", ...others] = tidy(claims.name, 100).split(" ");
+      const given = tidy(claims.given_name, 40);
+      const familyName = tidy(claims.family_name, 60);
+      const shown = given && familyName ? given : (given || first).split(" ")[0] ?? "";
       return {
         googleId: String(claims.sub),
         email,
-        name: tidy(claims.given_name, 40) || tidy(claims.name, 40) || tidy(email.split("@")[0], 40),
-        familyName: tidy(claims.family_name, 60),
+        name: !shown || shown.includes("@") ? NO_NAME : shown.slice(0, 40),
+        familyName: familyName || (given ? given.split(" ").slice(1).join(" ") : tidy(others.join(" "), 60)),
       };
     },
   };

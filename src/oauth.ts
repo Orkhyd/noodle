@@ -4,7 +4,7 @@ import type { Store } from "./db.ts";
 export type Client = { id: string; name: string; redirects: string[] };
 export type Access = { memberId: number; connectionId: number; clientId: string };
 export type Asked = { client: Client; redirect: string; state: string; challenge: string };
-export type Request = { step: "ask"; asked: Asked } | { step: "refuse"; location: string } | { step: "stop"; error: string };
+export type Request = { step: "ask"; asked: Asked } | { step: "stop"; error: string };
 type Form = Record<string, string | undefined>;
 type Reply = { status: 200 | 201 | 400; body: Record<string, unknown> };
 
@@ -14,6 +14,7 @@ const ACCESS_LIFE = 60 * MINUTE;
 const IDLE_LIFE = 90 * 24 * 60 * MINUTE;
 const RETRY_GRACE = MINUTE;
 const MAX_CLIENT = 800;
+const MAX_CODES = 10;
 const APP_SCHEMES = ["cursor:", "vscode:", "vscode-insiders:", "windsurf:"];
 const LOOPBACK = ["localhost", "127.0.0.1"];
 
@@ -24,7 +25,7 @@ function acceptable(redirect: unknown): redirect is string {
   if (typeof redirect !== "string" || !URL.canParse(redirect)) return false;
   const url = new URL(redirect);
   if (url.username || url.password || url.hash) return false;
-  return url.protocol === "https:" || isApp(redirect) || (url.protocol === "http:" && isLocal(redirect));
+  return (url.protocol === "https:" && /^[a-z0-9.-]+$/.test(url.hostname)) || isApp(redirect) || (url.protocol === "http:" && isLocal(redirect));
 }
 
 function samePlace(registered: string, given: string): boolean {
@@ -50,8 +51,8 @@ export function createOAuth(options: { store: Store; siteUrl: string; mayUse: (m
     return `${payload}.${signature(kind, payload).toString("base64url")}`;
   }
   function open<T>(kind: string, sealed: string): T | null {
-    const [payload = "", given = ""] = sealed.split(".");
-    const [a, b] = [Buffer.from(given, "base64url"), signature(kind, payload)];
+    const [payload = ""] = sealed.split(".", 1);
+    const [a, b] = [Buffer.from(sealed), Buffer.from(`${payload}.${signature(kind, payload).toString("base64url")}`)];
     if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
     return JSON.parse(Buffer.from(payload, "base64url").toString()) as T;
   }
@@ -96,6 +97,7 @@ export function createOAuth(options: { store: Store; siteUrl: string; mayUse: (m
     const matches = asked.client.id === form.client_id && challenge === asked.challenge && (form.redirect_uri === undefined || form.redirect_uri === asked.redirect);
     if (!matches || asked.expires < now() || !mayUse(asked.memberId)) return invalid;
     asked.connectionId = store.connect(asked.memberId, asked.client, asked.redirect, now());
+    asked.state = "";
     return tokens(asked.connectionId, 0);
   }
 
@@ -140,7 +142,7 @@ export function createOAuth(options: { store: Store; siteUrl: string; mayUse: (m
       if (!Array.isArray(redirect_uris) || !redirect_uris.length || !redirect_uris.every(acceptable)) {
         return refused("invalid_redirect_uri", "redirect_uris must be https, a loopback address or the scheme of a known app.");
       }
-      const name = (typeof client_name === "string" ? client_name.replace(/\s+/g, " ").trim().slice(0, 60) : "") || "Une IA";
+      const name = (typeof client_name === "string" ? client_name.replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").trim().slice(0, 60) : "") || "Une IA";
       const content = { name, redirects: redirect_uris };
       if (JSON.stringify(content).length > MAX_CLIENT) return refused("invalid_client_metadata", "Too many redirect_uris.");
       return {
@@ -165,15 +167,15 @@ export function createOAuth(options: { store: Store; siteUrl: string; mayUse: (m
         return { step: "stop", error: "L'adresse de retour n'est pas celle que ton IA avait annoncée." };
       }
       const state = query.state ?? "";
-      const refuse = (error: string): Request => ({ step: "refuse", location: comeBack(redirect, state, { error }) });
-      if (query.response_type !== "code") return refuse("unsupported_response_type");
-      if (query.code_challenge_method !== "S256" || !/^[\w-]{43}$/.test(query.code_challenge ?? "")) return refuse("invalid_request");
-      if (!isResource(query.resource)) return refuse("invalid_target");
+      const complete = query.response_type === "code" && query.code_challenge_method === "S256" && /^[\w-]{43}$/.test(query.code_challenge ?? "");
+      if (!complete || !isResource(query.resource)) return { step: "stop", error: "La demande de ton IA est incomplète. Recommence la connexion depuis ton IA." };
       return { step: "ask", asked: { client, redirect, state, challenge: query.code_challenge! } };
     },
 
     approve(asked: Asked, memberId: number): string {
-      for (const [code, { expires }] of codes) if (expires < now()) codes.delete(code);
+      for (const [code, { expires, connectionId }] of codes) if (expires < now() || (connectionId !== null && !store.connection(connectionId))) codes.delete(code);
+      const mine = [...codes].filter(([, asked]) => asked.memberId === memberId && asked.connectionId === null);
+      for (const [old] of mine.slice(0, Math.max(0, mine.length - MAX_CODES + 1))) codes.delete(old);
       const code = randomBytes(32).toString("base64url");
       codes.set(code, { ...asked, memberId, expires: now() + CODE_LIFE, connectionId: null });
       return comeBack(asked.redirect, asked.state, { code });

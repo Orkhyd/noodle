@@ -151,7 +151,7 @@ test("a code is only sent to the address the AI registered", async () => {
   const { browser, register, ask } = setup();
   const zoe = browser();
   await zoe.join("zoe");
-  for (const bad of [[], "x", ["http://pirate.fr/x"], ["javascript:alert(1)"], ["data:text/html,x"], ["https://moi:secret@a.fr"], ["https://a.fr/#x"], [`https://a.fr/${"x".repeat(900)}`]]) {
+  for (const bad of [[], "x", ["http://pirate.fr/x"], ["javascript:alert(1)"], ["data:text/html,x"], ["https://moi:secret@a.fr"], ["https://a.fr/#x"], ["https://a;sandbox/x"], ["https://a,b.fr/x"], [`https://a.fr/${"x".repeat(900)}`]]) {
     assert.equal((await register(bad)).status, 400, JSON.stringify(bad).slice(0, 60));
   }
   const { client_id = "" } = (await register()).body;
@@ -160,8 +160,9 @@ test("a code is only sent to the address the AI registered", async () => {
     const reply = await zoe.send(wrong, { reponse: "oui" });
     assert.deepEqual([reply.status, reply.location], [400, ""], wrong);
   }
-  for (const [changes, error] of [[{ code_challenge: "" }, "invalid_request"], [{ code_challenge_method: "plain" }, "invalid_request"], [{ response_type: "token" }, "unsupported_response_type"], [{ resource: "https://ailleurs.fr/mcp" }, "invalid_target"]] as const) {
-    assert.equal(new URL((await zoe.send(ask(client_id, changes))).location).searchParams.get("error"), error);
+  for (const changes of [{ code_challenge: "" }, { code_challenge_method: "plain" }, { response_type: "token" }, { resource: "https://ailleurs.fr/mcp" }] as Record<string, string>[]) {
+    const reply = await zoe.send(ask(client_id, changes));
+    assert.deepEqual([reply.status, reply.location], [400, ""], "nobody is sent to another site without a click");
   }
 
   const local = (await register(["http://localhost/callback", "http://127.0.0.1/callback", "cursor://anysphere.cursor-mcp/oauth"], "<script>alert(1)</script>")).body.client_id ?? "";
@@ -175,10 +176,12 @@ test("a code is only sent to the address the AI registered", async () => {
 });
 
 test("a code works once, for the AI that asked for it, and not for long", async () => {
-  const { browser, register, codeFor, redeem, post, clock, store } = setup();
+  const { browser, register, ask, codeFor, redeem, post, clock, store } = setup();
   const zoe = browser();
   await zoe.join("zoe");
   const { client_id = "" } = (await register()).body;
+  for (const longer of [`${client_id}.AAAA`, `${client_id}====`, `${client_id}!`]) assert.equal((await zoe.send(ask(longer))).status, 400, "only the exact key is known");
+  assert.equal((await register([CLAUDE], "Cla\u202eude\u200b")).body.client_name, "Claude");
   const other = (await register([CLAUDE], "Autre")).body.client_id ?? "";
   const code = await codeFor(zoe, client_id);
   assert.equal((await redeem(client_id, code, { code_verifier: "w".repeat(50) })).body.error, "invalid_grant");
@@ -188,6 +191,9 @@ test("a code works once, for the AI that asked for it, and not for long", async 
 
   const { access_token = "" } = (await redeem(client_id, code)).body;
   assert.equal((await post(access_token, "tools/list")).status, 200);
+  const waiting: string[] = [];
+  for (let i = 0; i < 11; i++) waiting.push(await codeFor(zoe, client_id));
+  assert.deepEqual([(await redeem(client_id, waiting[0] ?? "")).status, store.connectionsOf(1).length], [400, 1], "ten codes at most wait to be used");
   assert.equal((await redeem(client_id, code)).status, 400);
   assert.equal((await post(access_token, "tools/list")).status, 401, "a code used twice was stolen: its connection ends");
   assert.equal(store.connectionsOf(1).length, 0);
@@ -231,7 +237,7 @@ test("an AI adds a project, updates it, announces a version and removes it", asy
   assert.match((await browser().send("/")).body, /href="https:\/\/mon-jeu\.fr"/);
   assert.deepEqual(web.visits, ["https://mon-jeu.fr"]);
 
-  assert.match((await zoe.call("add_project", { url: "https://mon-jeu.fr/", title: "Bis" })).text, /Déjà ajouté/);
+  assert.match((await zoe.call("add_project", { url: "https://mon-jeu.fr/", title: "Bis" })).text, /already added this address/);
   assert.match((await zoe.call("add_project", { url: "localhost:3000", title: "Local" })).text, /que sur ton ordinateur/);
   assert.equal((await zoe.call("add_project", { url: "long.fr", title: "x".repeat(81) })).failed, true, "a text that is too long is refused, not cut");
   assert.equal(store.projects().length, 1);

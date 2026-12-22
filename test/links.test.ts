@@ -22,6 +22,11 @@ test("the same project pasted in different ways gives the same link", () => {
   }
 });
 
+test("a dot at the end of a name changes nothing", () => {
+  assert.deepEqual(parseLink("https://a.fr./x"), { ok: true, url: "https://a.fr/x" });
+  for (const local of ["http://localhost.", "http://tower.local./", "http://192.168.1.1./"]) assert.equal(parseLink(local).ok, false, local);
+});
+
 test("paths, queries and hash routes are kept", () => {
   assert.equal(url("https://a.fr/jeu/?niveau=2#/score"), "https://a.fr/jeu/?niveau=2#/score");
 });

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createECDH } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,13 +32,20 @@ function setup() {
     rmSync(shotsDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   });
   const clock = { now: Date.parse("2026-12-22T10:00:00+01:00") };
-  const web: { reply: Visit | null | Promise<Visit | null> } = { reply: { title: "Titre lu", description: "Phrase lue", image: Buffer.from("jpeg"), media: [] } };
+  const web: { visits: number; reply: Visit | null | Promise<Visit | null>; hold?: Promise<void>; converting?: () => void } = { visits: 0, reply: { title: "Titre lu", description: "Phrase lue", image: Buffer.from("jpeg"), media: [] } };
   const phone: { sent: (Message & { to: string })[]; answers: Delivery[] } = { sent: [], answers: [] };
   const options = {
     store,
-    visit: async () => web.reply,
+    visit: async () => {
+      web.visits++;
+      return web.reply;
+    },
     opens: async () => (await web.reply) !== null,
-    convert: async (image: Buffer) => (image.includes("casse") ? null : Buffer.from(`converti ${image.subarray(8)}`)),
+    convert: async (image: Buffer) => {
+      web.converting?.();
+      await web.hold;
+      return image.includes("casse") ? null : Buffer.from(`converti ${image.subarray(8)}`);
+    },
     signIn: pretendGoogle,
     push: async ({ endpoint }: Device, message: Message) => {
       const answer = phone.answers.shift() ?? "sent";
@@ -65,7 +73,7 @@ function setup() {
         if (value) jar.set(key, value);
         else jar.delete(key);
       }
-      return { status: reply.status, location: reply.headers.get("location"), body: await reply.text() };
+      return { status: reply.status, location: reply.headers.get("location"), body: await reply.text(), headers: reply.headers };
     };
     const signIn = async (code: string, next = "/") => {
       const google = new URL((await send(`/connexion/google?suite=${next}`)).location ?? "");
@@ -374,7 +382,7 @@ test("anyone can choose the theme, and every page keeps it", async () => {
 
   const back = async (referer: string) => (await lea.send("/theme", { theme: "dark" }, { referer })).location;
   assert.equal(await back("http://localhost/ia?a=1"), "http://localhost/ia?a=1");
-  for (const other of ["https://pirate.fr/", "http://localhost.pirate.fr/", "//pirate.fr", ""]) assert.equal(await back(other), "/", other);
+  for (const other of ["https://pirate.fr/", "http://localhost.pirate.fr/", "https://localhost/", "ftp://localhost/", "//pirate.fr", ""]) assert.equal(await back(other), "/", other);
 });
 
 test("a picture that cannot be used is explained, and nothing is added", async () => {
@@ -649,6 +657,220 @@ test("requests cannot fill the disk", async () => {
   assert.equal((await visitor().signIn(`Prof||${ADMIN}`)).location, "/");
 });
 
+test("one network cannot take the place of every browser", async () => {
+  const { visitor, store, clock } = await withProject();
+  const from = (address: string) => ({ "x-forwarded-for": `1.2.3.4, ${address}` });
+  const follow = (name: string, address: string, suivre = "oui") => visitor().send("/abonnements", { ...browser(name), projet: "1", suivre }, from(address));
+  for (let i = 0; i < 100; i++) assert.equal((await follow(`n${i}`, "9.9.9.9")).status, 200);
+  assert.equal((await follow("un-de-trop", "9.9.9.9")).status, 429);
+  assert.equal((await follow("n1", "9.9.9.9")).status, 200, "a browser that is already there is not a new one");
+  assert.equal((await follow("n1", "9.9.9.9", "non")).status, 200);
+  assert.equal((await follow("ailleurs", "8.8.8.8")).status, 200);
+  assert.equal(store.followers(1).length, 100);
+  clock.now += 61 * MINUTE;
+  assert.equal((await follow("un-de-trop", "9.9.9.9")).status, 200);
+});
+
+test("knowing the address of a browser is not enough to change its notifications", async () => {
+  const { visitor, store } = await withProject();
+  const mine = browser("lea");
+  const stolen = { ...mine, auth: Buffer.alloc(16, "x").toString("base64url") };
+  const prof = visitor();
+  await prof.signIn(`Prof||${ADMIN}`);
+  await visitor().send("/abonnements", { ...mine, projet: "1", suivre: "oui" });
+  await prof.send("/personnes/alertes", { ...mine, suivre: "oui" });
+  const ines = visitor();
+  await ines.signIn("Inès");
+  for (const suivre of ["oui", "non"]) {
+    assert.equal((await visitor().send("/abonnements", { ...stolen, projet: "1", suivre })).status, 403);
+    assert.equal((await ines.send("/connexion/alertes", { ...stolen, suivre })).status, 403);
+  }
+  for (const form of [stolen, { endpoint: mine.endpoint }]) assert.deepEqual(JSON.parse((await visitor().send("/abonnements/liste", form)).body), { projets: [], alertes: false });
+  assert.deepEqual(store.followers(1).map(({ auth }) => auth), [mine.auth]);
+  assert.equal(store.alerted(mine.endpoint), true);
+});
+
+test("the admin can still be told about requests when every other place is taken", async () => {
+  const { visitor, store } = await withProject();
+  for (let i = 0; i < 5000; i++) store.follow({ ...browser(`n${i}`) }, 1, 0);
+  assert.equal((await visitor().send("/abonnements", { ...browser("lea"), projet: "1", suivre: "oui" })).status, 503);
+  const prof = visitor();
+  await prof.signIn(`Prof||${ADMIN}`);
+  assert.equal((await prof.send("/personnes/alertes", { ...browser("prof"), suivre: "oui" })).status, 200);
+});
+
+function pauseIn(web: ReturnType<typeof setup>["web"]) {
+  let resume = () => {};
+  web.hold = new Promise((done) => (resume = done));
+  return { started: new Promise<void>((done) => (web.converting = done)), resume };
+}
+
+test("while a picture is being read, what others change is not lost", async () => {
+  const { visitor, store, web, clock } = setup();
+  const [zoe, tom] = [visitor(), visitor()];
+  await zoe.join("Zoé");
+  await tom.join("Tom");
+  for (let i = 1; i < 100; i++) store.add({ url: `https://${i}.fr/`, title: `${i}`, description: "", madeWith: "", partners: "", codeUrl: "", tags: ["avant"] }, 1, clock.now);
+  const slow = pauseIn(web);
+  const adding = zoe.send("/ajouter", { url: "lent.fr", title: "Lent", image: picture("un") });
+  await slow.started;
+  assert.equal((await zoe.send("/ajouter", { url: "rapide.fr", title: "Rapide" })).status, 303);
+  slow.resume();
+  assert.match((await adding).body, /Tu as déjà 100 projets ici/);
+  assert.equal(store.countProjectsOf(1), 100);
+
+  store.setTeam(1, [2]);
+  store.joinTeam(1, 2);
+  const edit = pauseIn(web);
+  const editing = tom.send("/projet/1/modifier", { url: "1.fr", title: "De Tom", image: picture("deux") });
+  await edit.started;
+  await zoe.send("/projet/1/modifier", { url: "1.fr", title: "De Zoé", tags: "après" });
+  store.leaveTeam(1, 2);
+  edit.resume();
+  assert.equal((await editing).status, 404, "whoever left the team meanwhile changes nothing");
+  assert.deepEqual([store.project(1)?.title, store.project(1)?.tags], ["De Zoé", ["après"]]);
+
+  const own = pauseIn(web);
+  const saving = zoe.send("/projet/1/modifier", { url: "1.fr", title: "Encore", image: picture("trois") });
+  await own.started;
+  await zoe.send("/projet/1/modifier", { url: "1.fr", title: "Entre-temps", tags: "gardé" });
+  own.resume();
+  assert.equal((await saving).status, 303);
+  assert.deepEqual([store.project(1)?.title, store.project(1)?.tags], ["Encore", ["gardé"]]);
+});
+
+test("pictures sent all at once cannot fill the memory", async () => {
+  const { visitor, web } = setup();
+  const people = [visitor(), visitor()];
+  await people[0]?.join("Zoé");
+  await people[1]?.join("Tom");
+  const all = pauseIn(web);
+  const large = () => picture("x".repeat(40_000));
+  const sending = Array.from({ length: 20 }, (_, i) => people[i % 2]?.send("/ajouter", { url: `${i}.fr`, title: "A", image: large() }));
+  await all.started;
+  await settle();
+  const extra = await people[0]?.send("/ajouter", { url: "trop.fr", title: "A", image: large() });
+  assert.equal(extra?.status, 503);
+  assert.match(extra?.body ?? "", /réessaie dans une minute/);
+  assert.equal((await people[0]?.send("/ajouter", { url: "sans-image.fr", title: "A" }, { "content-length": "27" }))?.status, 303, "text still goes through");
+  all.resume();
+  for (const one of await Promise.all(sending)) assert.equal(one?.status, 303);
+  assert.equal((await people[0]?.send("/ajouter", { url: "ensuite.fr", title: "A", image: large() }))?.status, 303);
+  for (let i = 11; i < 30; i++) await people[0]?.send("/ajouter", { url: `n${i}.fr`, title: "", image: large() });
+  assert.match((await people[0]?.send("/ajouter", { url: "encore.fr", title: "A", image: large() }))?.body ?? "", /beaucoup d(&#39;|')images d(&#39;|')un coup/);
+});
+
+test("a picture sent while its project is being removed is not kept online", async () => {
+  const { visitor, store, web, shotsDir } = setup();
+  const zoe = visitor();
+  await zoe.join("Zoé");
+  await zoe.send("/ajouter", { url: "a.fr", title: "A", image: picture("un") });
+  assert.equal((await zoe.send("/apercus/1/image")).status, 200);
+  const kept: Record<string, string | null> = {};
+  const current = `?v=${store.project(1)?.ownImageAt}`;
+  for (const version of ["", "?v=1", current]) kept[version] = (await zoe.send(`/apercus/1/image${version}`)).headers.get("cache-control");
+  const removed = pauseIn(web);
+  const sending = zoe.send("/projet/1/modifier", { url: "a.fr", title: "A", image: picture("deux") });
+  await removed.started;
+  await zoe.send("/projet/1/retirer", {});
+  removed.resume();
+  assert.equal((await sending).status, 404);
+  assert.deepEqual(readdirSync(shotsDir), []);
+  const left = pauseIn(web);
+  const adding = zoe.send("/ajouter", { url: "b.fr", title: "B", image: picture("trois") });
+  await left.started;
+  await zoe.send("/quitter", {});
+  left.resume();
+  assert.equal((await adding).location, "/connexion", "signing out also stops what is still being sent");
+  assert.equal(store.projects().length, 0);
+  for (const [version, cache] of [["", "no-cache"], ["?v=1", "no-cache"], [current, "public, max-age=31536000, immutable"]]) assert.equal(kept[version ?? ""], cache);
+  for (const path of ["/apercus/1", "/apercus/1/image"]) assert.equal((await zoe.send(path)).status, 404);
+});
+
+test("a strange cookie does not break the page", async () => {
+  const { visitor } = await withProject();
+  for (const visites of ["1.-1e20", "1e300.1e300", "x", "NaN.NaN", "-5.5"]) {
+    const someone = visitor();
+    someone.jar.set("visites", visites);
+    assert.equal((await someone.send("/")).status, 200, visites);
+  }
+});
+
+test("online, the session only belongs to this address, and forms come from it over https", async () => {
+  const { visitor, store } = setup();
+  const online = { "x-forwarded-proto": "https" };
+  const zoe = visitor();
+  const google = new URL((await zoe.send("/connexion/google", undefined, online)).location ?? "");
+  assert.deepEqual([...zoe.jar.keys()], ["__Host-connexion"]);
+  const back = await zoe.send(`/connexion/retour?${new URLSearchParams({ code: "Zoé", state: google.searchParams.get("state") ?? "" })}`, undefined, online);
+  store.decide(1, "accepted");
+  assert.deepEqual([zoe.jar.has("__Host-session"), zoe.jar.has("session")], [true, false]);
+  const [line = ""] = back.headers.getSetCookie().filter((cookie) => cookie.startsWith("__Host-session="));
+  for (const flag of ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"]) assert.ok(line.split("; ").includes(flag), flag);
+  assert.equal((await zoe.send("/moi", undefined, online)).status, 200);
+  assert.equal((await zoe.send("/moi", { name: "Zo" }, { ...online, origin: "http://localhost" })).status, 403);
+  assert.equal((await zoe.send("/moi", { name: "Zo" }, { ...online, origin: "https://localhost" })).status, 303);
+  await zoe.send("/quitter", {}, online);
+  assert.equal(zoe.jar.has("__Host-session"), false);
+});
+
+test("one person cannot keep the preview browser for themselves", async () => {
+  const { visitor, store, clock, web } = setup();
+  const [zoe, tom] = [visitor(), visitor()];
+  await zoe.join("Zoé");
+  await tom.join("Tom");
+  await zoe.send("/ajouter", { url: "a.fr", title: "A" });
+  for (let i = 0; i < 39; i++) assert.equal((await zoe.send("/lire", { url: `${i}.fr` })).status, 200);
+  assert.equal((await zoe.send("/lire", { url: "trop.fr" })).status, 429);
+  assert.equal((await zoe.send("/depot", { url: "github.com/zoe/a" })).status, 429);
+  assert.equal((await zoe.send("/projet/1/apercu", {})).status, 429);
+  assert.match((await zoe.send("/ajouter", { url: "trop.fr", title: "Trop" })).body, /beaucoup d&#39;aperçus/);
+  assert.equal(store.projects().length, 1);
+  assert.equal((await zoe.send("/projet/1/modifier", { url: "a.fr", title: "Autre titre" })).status, 303, "a change that opens nothing is not counted");
+  const visits = web.visits;
+  assert.equal((await zoe.send("/projet/1/version", { name: "2", changes: "Mieux" })).status, 303);
+  assert.equal(web.visits, visits, "a version is announced all the same, without a new picture");
+  assert.equal((await tom.send("/lire", { url: "tom.fr" })).status, 200);
+  clock.now += 11 * MINUTE;
+  assert.equal((await zoe.send("/lire", { url: "trop.fr" })).status, 200);
+});
+
+test("signing out ends the session, even for someone who copied its cookie", async () => {
+  const { visitor, clock } = setup();
+  const [zoe, thief, phone] = [visitor(), visitor(), visitor()];
+  await zoe.join("Zoé");
+  await phone.signIn("Zoé");
+  thief.jar.set("session", zoe.jar.get("session") ?? "");
+  assert.equal((await thief.send("/moi")).status, 200);
+  await zoe.send("/quitter", {});
+  assert.equal((await thief.send("/moi")).location, "/connexion?suite=/moi");
+  assert.equal((await phone.send("/moi")).status, 200, "the other devices stay signed in");
+  clock.now += 366 * 24 * 60 * MINUTE;
+  assert.equal((await phone.send("/moi")).location, "/connexion?suite=/moi");
+});
+
+test("a preview that stops the site is given up after a few starts", async () => {
+  const { visitor, store, web, restart } = setup();
+  web.reply = new Promise(() => {});
+  const zoe = visitor();
+  await zoe.join("Zoé");
+  await zoe.send("/ajouter", { url: "a.fr", title: "A" });
+  for (let i = 0; i < 2; i++) restart();
+  assert.equal(store.pendingShots().length, 1);
+  for (let i = 0; i < 2; i++) restart();
+  assert.equal(store.pendingShots().length, 0);
+});
+
+test("a notice is one of ours, and pages with a name are not kept by caches", async () => {
+  const { visitor } = setup();
+  const zoe = visitor();
+  await zoe.join("Zoé");
+  for (const fait of ["constructor", "__proto__", "toString", "<b>"]) assert.doesNotMatch((await zoe.send(`/moi?fait=${fait}`)).body, /class="notice"/, fait);
+  assert.match((await zoe.send("/moi?fait=nom")).body, /class="notice"/);
+  for (const path of ["/", "/moi", "/ia", "/ajouter", "/connexion", "/connexion/google", "/introuvable"]) assert.equal((await zoe.send(path)).headers.get("cache-control"), "no-store", path);
+  assert.match((await zoe.send("/")).headers.get("strict-transport-security") ?? "", /^max-age=\d{8}$/);
+});
+
 test("what is new is counted from the previous visit", async () => {
   const { visitor, clock } = setup();
   const [zoe, tom] = [visitor(), visitor()];
@@ -703,9 +925,12 @@ test("text typed by classmates is shown as text", async () => {
 // --- Versions and notifications -----------------------------------------------------------------------
 
 /** What a browser called `name` sends to follow a project. */
+const phoneKeys = createECDH("prime256v1");
+const phoneKey = phoneKeys.generateKeys("base64url");
+
 const browser = (name: string) => ({
   endpoint: `https://fcm.googleapis.com/fcm/send/${name}`,
-  p256dh: Buffer.concat([Buffer.from([4]), Buffer.alloc(64, name)]).toString("base64url"),
+  p256dh: phoneKey,
   auth: Buffer.alloc(16, name).toString("base64url"),
 });
 
@@ -741,7 +966,7 @@ test("whoever follows a project is notified of a new version, and nobody else", 
   await announce("3");
   await settle();
   assert.deepEqual(phone.sent.slice(2).map(({ to }) => to), ["ines"]);
-  assert.deepEqual(JSON.parse((await visitor().send("/abonnements/liste", { endpoint: browser("lea").endpoint })).body), { projets: [2], alertes: false });
+  assert.deepEqual(JSON.parse((await visitor().send("/abonnements/liste", browser("lea"))).body), { projets: [2], alertes: false });
 
   await zoe.send("/projet/1/retirer", {});
   assert.deepEqual([store.versions().length, store.followedBy(browser("ines").endpoint).length], [0, 0]);
@@ -774,11 +999,13 @@ test("a browser that is gone is forgotten; one that cannot be reached is tried a
   const { follow, announce, phone, store } = await withProject();
   await follow("parti");
   await follow("occupe");
-  phone.answers = ["gone", "failed"];
+  await follow("inconnu");
+  await follow("absent");
+  phone.answers = ["gone", "failed", "unknown", "unknown", "sent", "unknown", "sent"];
   await announce("2");
   await settle();
-  assert.deepEqual(phone.sent.map(({ to }) => to), ["occupe"]);
-  assert.deepEqual(store.followers(1).map(({ endpoint }) => endpoint), [browser("occupe").endpoint]);
+  assert.deepEqual(phone.sent.map(({ to }) => to), ["occupe", "absent"]);
+  assert.deepEqual(store.followers(1).map(({ endpoint }) => endpoint), [browser("occupe").endpoint, browser("absent").endpoint], "an address that still does not exist at the last try is forgotten");
   assert.equal(store.versionsToNotify().length, 0);
 });
 
@@ -805,7 +1032,10 @@ test("notifications are only sent to the push services of browsers", async () =>
     { endpoint: "https://fcm.googleapis.com.pirate.fr/x" },
     { endpoint: "https://pirate.fr/?fcm.googleapis.com" },
     { endpoint: "https://moi@fcm.googleapis.com/x" },
+    { endpoint: "https://:secret@fcm.googleapis.com/x" },
+    { endpoint: "https://inconnu.push.services.mozilla.com/wpush/v2/x" },
     { p256dh: "trop-court" },
+    { p256dh: Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 1)]).toString("base64url") },
     { auth: "" },
   ]) {
     assert.equal((await visitor().send("/abonnements", { ...good, ...bad, projet: "1", suivre: "oui" })).status, 400, JSON.stringify(bad));

@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import { secureHeaders } from "hono/secure-headers";
 import type { Converter, Visitor } from "./browser.ts";
 import { type Device, type Member, madeBy, type Project, type ProjectInput, type Store, type VersionInput } from "./db.ts";
 import { newAttempt, type SignIn } from "./google.ts";
+import { createLimit } from "./limits.ts";
 import { domainOf, parseLink } from "./links.ts";
 import { type Actions, createMcp } from "./mcp.ts";
 import { imageType, type MediaInfo } from "./media.ts";
@@ -26,7 +27,7 @@ export type Config = {
   shotsDir: string;
 };
 
-type Env = { Variables: { person: Member | null; session: Session | null; leadsTo: string | undefined } };
+type Env = { Variables: { ticket: string; person: Member | null; session: Session | null; leadsTo: string | undefined } };
 
 const YEAR = 365 * 24 * 3600;
 /** A visit ends after half an hour without opening the gallery. */
@@ -39,8 +40,18 @@ const TAKES_IMAGE = /^\/(ajouter|projet\/\d+\/modifier)$/;
 const MAX_WAITING = 200;
 /** Notifications sent at the same time. */
 const PUSH_BATCH = 20;
+const HOUR = 3_600_000;
+const MAX_VISITS = 40;
+const MAX_ANNOUNCED = 5;
+const MAX_BROWSERS = 100;
+const MAX_UPLOADS = 30;
+const MAX_PROJECTS = 100;
+const MAX_UPLOADING = 20;
+const TOO_MANY_VISITS = "Tu as demandé beaucoup d'aperçus d'un coup. Réessaie dans dix minutes.";
+const OTHER_KEYS = "Ce navigateur s'est déjà abonné avec d'autres clés. Recharge la page et réessaie.";
+const TOO_MANY_BROWSERS = "Trop de navigateurs se sont abonnés depuis ton réseau. Réessaie dans une heure.";
 
-const NOTICES: Record<string, string> = {
+const NOTICES = new Map(Object.entries({
   ajoute: "Ton projet est ajouté.",
   modifie: "Projet modifié.",
   retire: "Projet retiré.",
@@ -50,7 +61,7 @@ const NOTICES: Record<string, string> = {
   rejoint: "Tu fais maintenant partie du projet.",
   quitte: "C'est noté, tu ne fais pas partie de ce projet.",
   nom: "Ton prénom est changé.",
-};
+}));
 
 const EMPTY: ProjectInput = { url: "", title: "", description: "", madeWith: "", partners: "", codeUrl: "", tags: [] };
 
@@ -62,7 +73,7 @@ function sameText(given: string, expected: string): boolean {
 export function createApp(options: {
   store: Store;
   visit: Visitor;
-  opens: (url: string) => Promise<boolean>;
+  opens: (url: string, by?: number) => Promise<boolean>;
   convert: Converter;
   signIn: SignIn;
   push: Push;
@@ -88,12 +99,24 @@ export function createApp(options: {
     await Promise.all(paths.map((path) => rm(path, { force: true })));
   }
   let stopped = false;
+  const mayVisit = createLimit(MAX_VISITS, 10 * 60_000, now);
+  const mayAnnounce = createLimit(MAX_ANNOUNCED, 24 * HOUR, now);
+  const mayAddBrowser = createLimit(MAX_BROWSERS, HOUR, now);
+  const mayUpload = createLimit(MAX_UPLOADS, 10 * 60_000, now);
+  const isItself = ({ endpoint, p256dh, auth }: Device) => {
+    const known = store.device(endpoint);
+    return !known || (sameText(p256dh, known.p256dh) && sameText(auth, known.auth));
+  };
+  const hasRoom = (c: Context, device: Device) => {
+    const from = c.req.header("x-forwarded-for")?.split(",").at(-1)?.trim();
+    return !from || !!store.device(device.endpoint) || mayAddBrowser(from);
+  };
 
   async function takeShot(id: number, fresh: boolean): Promise<void> {
     const project = store.project(id);
     if (!project) return;
     store.shotStarted(id);
-    const result = await visit(project.url, { fresh }).catch(() => null);
+    const result = await visit(project.url, { fresh, by: project.memberId }).catch(() => null);
     // Interrupted by a shutdown: it stays pending, and is taken again at the next start.
     if (stopped) return;
     const current = store.project(id);
@@ -126,8 +149,9 @@ export function createApp(options: {
         const results = await Promise.all(batch.map((device) => push(device, message)));
         if (stopped) return false;
         batch.forEach((device, index) => {
-          if (results[index] === "gone") store.forgetDevice(device.endpoint);
-          if (results[index] === "failed") failed.push(device);
+          const result = results[index];
+          if (result === "gone" || (result === "unknown" && delay === retryAfter.at(-1))) store.forgetDevice(device.endpoint);
+          else if (result === "failed" || result === "unknown") failed.push(device);
         });
       }
       waiting = failed;
@@ -174,7 +198,9 @@ export function createApp(options: {
     const body = await c.req.parseBody();
     const device = readDevice(body);
     if (!device) return c.json({ error: "Ce navigateur ne gère pas les notifications. Essaie avec un autre navigateur." }, 400);
+    if (!isItself(device)) return c.json({ error: OTHER_KEYS }, 403);
     if (body.suivre !== "oui") store.stopAlerts(device.endpoint);
+    else if (!hasRoom(c, device)) return c.json({ error: TOO_MANY_BROWSERS }, 429);
     else if (!store.alert(device, memberId, now())) return c.json({ error: "Trop de navigateurs sont déjà abonnés. Réessaie plus tard ou préviens l'admin." }, 503);
     return c.json({ projets: store.followedBy(device.endpoint), alertes: store.alerted(device.endpoint) });
   }
@@ -184,7 +210,7 @@ export function createApp(options: {
   const usedTags = () => countTags(store.projects().map(({ tags }) => tags)).map(([tag]) => tag);
 
   /** Validates the form; `self` is the project being edited, if any. */
-  function checkProject(input: Partial<Record<keyof ProjectInput, unknown>>, self?: Project): { values: ProjectInput; errors: FieldErrors } {
+  function checkProject(input: Partial<Record<keyof ProjectInput, unknown>>, memberId: number, self?: Project, takenBy = alreadyThere): { values: ProjectInput; errors: FieldErrors } {
     const { tags, error } = input.tags === undefined && self ? { tags: self.tags } : readTags(input.tags, usedTags());
     const values: ProjectInput = {
       url: text(input.url, 2000),
@@ -200,7 +226,7 @@ export function createApp(options: {
     if (link.ok) {
       values.url = link.url;
       const taken = store.projectByUrl(link.url);
-      if (taken && taken.id !== self?.id) errors.url = alreadyThere(taken);
+      if (taken && taken.id !== self?.id) errors.url = takenBy(taken);
     } else {
       errors.url = link.error;
     }
@@ -210,6 +236,9 @@ export function createApp(options: {
       if (code.ok) values.codeUrl = code.url;
       else errors.codeUrl = code.error;
     }
+    if (!self && store.countProjectsOf(memberId) >= MAX_PROJECTS) errors.url = `Tu as déjà ${MAX_PROJECTS} projets ici. Retires-en un pour en ajouter un autre.`;
+    const opened = values.url !== self?.url || values.codeUrl !== self.codeUrl;
+    if (opened && !Object.keys(errors).length && !mayVisit(memberId)) errors.url = TOO_MANY_VISITS;
     return { values, errors };
   }
 
@@ -221,13 +250,14 @@ export function createApp(options: {
     if (!values.name) errors.name = "Donne un numéro ou un nom à cette version.";
     else if (store.versionsOf(project.id).some(({ name }) => same(name))) errors.name = `« ${values.name} » est déjà annoncée.`;
     if (!values.changes) errors.changes = "Dis en quelques mots ce qui change.";
+    if (!Object.keys(errors).length && !mayAnnounce(project.id)) errors.name = `${MAX_ANNOUNCED} versions par jour au plus, pour ne pas lasser les personnes qui suivent ton projet.`;
     return { values, errors };
   }
 
   const actions: Actions = {
     projectsOf: (memberId) =>
       store.projects().filter((project) => madeBy(project, memberId)).map((project) => ({ project, versions: store.versionsOf(project.id) })),
-    check: checkProject,
+    check: (input, memberId, self) => checkProject(input, memberId, self, () => "Someone already added this address. The person can look for it on the page."),
     add(values, memberId) {
       const id = store.add(values, memberId, now());
       startShot(id);
@@ -238,15 +268,19 @@ export function createApp(options: {
       if (values.url !== project.url) startShot(project.id);
     },
     checkVersion,
-    announce(project, values) {
+    announce(project, values, memberId) {
       const id = store.announce(project.id, values, now());
       startNotifying(id);
       // The site has changed: so has its picture.
-      startShot(project.id, true);
+      if (mayVisit(memberId)) startShot(project.id, true);
       return id;
     },
     removeVersion: (project, versionId) => store.removeVersion(versionId, project.id),
-    refresh: (project) => startShot(project.id, true),
+    refresh(project, memberId) {
+      if (!mayVisit(memberId)) return false;
+      startShot(project.id, true);
+      return true;
+    },
     async remove(project) {
       store.remove(project.id);
       await removePictures(project.id);
@@ -266,9 +300,16 @@ export function createApp(options: {
     c.req.header("x-forwarded-proto")?.split(",")[0] === "https" || c.req.url.startsWith("https:");
   const cookieOptions = (c: Context) =>
     ({ path: "/", httpOnly: true, sameSite: "Lax", secure: isHttps(c), maxAge: YEAR }) as const;
+  const hashOf = (session: string) => createHash("sha256").update(session).digest("hex");
+  const originOf = (c: Context) => `${isHttps(c) ? "https" : "http"}://${c.req.header("host")}`;
+  const onlyHere = (c: Context) => (isHttps(c) ? "host" : undefined);
+  const sessionOf = async (c: Context) => hashOf((await getSignedCookie(c, cookieKey, "session", onlyHere(c))) || "");
+  const holderOf = (c: Context<Env>) => store.memberOfSession(c.get("ticket"), now() - YEAR * 1000);
+  const isStillIn = (c: Context<Env>) => mayUse(holderOf(c)?.id ?? 0);
   const wornBy = (c: Context) => themeOf(getCookie(c, "theme"));
-  const page = (c: Context<Env>, title: string, body: Parameters<typeof layout>[2]["body"], status: 200 | 400 | 404 | 413 | 503 = 200) =>
-    c.html(
+  const page = (c: Context<Env>, title: string, body: Parameters<typeof layout>[2]["body"], status: 200 | 400 | 404 | 413 | 429 | 503 = 200) => {
+    c.header("Cache-Control", "no-store");
+    return c.html(
       layout(
         { name: config.siteName, className: config.className, url: config.siteUrl },
         { person: c.get("person"), session: c.get("session"), waiting: c.get("session")?.admin ? store.countWaiting() : 0 },
@@ -276,12 +317,16 @@ export function createApp(options: {
       ),
       status,
     );
+  };
   const notFound = (c: Context<Env>) =>
     page(c, "Introuvable", messagePage("Cette page n'existe pas.", "Le projet a peut-être été retiré."), 404);
 
   app.use(async (c, next) => {
     await next();
-    if (/^\/(autoriser|connexion)/.test(c.req.path)) c.res.headers.delete("Cross-Origin-Opener-Policy");
+    if (/^\/(autoriser|connexion)/.test(c.req.path)) {
+      c.res.headers.delete("Cross-Origin-Opener-Policy");
+      c.res.headers.set("Cache-Control", "no-store");
+    }
     const policy = c.res.headers.get("Content-Security-Policy");
     if (c.get("leadsTo") && policy) c.res.headers.set("Content-Security-Policy", policy.replace("form-action 'self'", `form-action 'self' ${c.get("leadsTo")}`));
   });
@@ -297,7 +342,7 @@ export function createApp(options: {
         frameSrc: ["https://www.youtube-nocookie.com", "https://player.vimeo.com"],
       },
       referrerPolicy: "strict-origin-when-cross-origin",
-      strictTransportSecurity: false,
+      strictTransportSecurity: "max-age=31536000",
     }),
   );
 
@@ -358,14 +403,14 @@ export function createApp(options: {
       const origin = c.req.header("origin");
       const own = site
         ? site === "same-origin" || site === "none"
-        : !origin || (URL.canParse(origin) && new URL(origin).host === c.req.header("host"));
+        : !origin || origin === originOf(c);
       if (!own) return c.text("Requête refusée", 403);
     }
     await next();
   });
   app.use(async (c, next) => {
-    const value = await getSignedCookie(c, cookieKey, "session");
-    const person = (value && store.member(Number(value))) || null;
+    c.set("ticket", await sessionOf(c));
+    const person = holderOf(c) ?? null;
     const admin = !!person && isAdmin(person);
     c.set("person", person);
     c.set("session", person && (admin || person.status === "accepted") ? { id: person.id, name: person.name, admin } : null);
@@ -377,12 +422,23 @@ export function createApp(options: {
     maxSize: MAX_IMAGE + MAX_BODY,
     onError: (c) => page(c, "Image trop lourde", messagePage("Cette image est trop lourde.", "Elle ne doit pas dépasser 8\u00a0Mo. Reviens en arrière pour en choisir une plus légère."), 413),
   });
-  app.use((c, next) => (c.get("session") && TAKES_IMAGE.test(c.req.path) ? withImage : textOnly)(c, next));
+  let uploading = 0;
+  app.use(async (c, next) => {
+    const isUpload = c.req.method === "POST" && TAKES_IMAGE.test(c.req.path) && Number(c.req.header("content-length") ?? Infinity) > MAX_BODY;
+    if (!c.get("session") || !isUpload) return textOnly(c, next);
+    if (uploading >= MAX_UPLOADING) return page(c, "Trop d'images", messagePage("Beaucoup d'images arrivent en même temps.", "Reviens en arrière et réessaie dans une minute."), 503);
+    uploading++;
+    try {
+      return await withImage(c, next);
+    } finally {
+      uploading--;
+    }
+  });
 
   app.get("/", (c) => {
     const at = now();
     // "previous.latest": what is new is measured against the previous visit, not the previous page load.
-    const [previous, latest] = (getCookie(c, "visites") ?? "").split(".").map(Number);
+    const [previous, latest] = (getCookie(c, "visites") ?? "").split(".").map(Number).map((time) => (time > 0 && time <= at ? time : 0));
     const lastVisit = latest ? (at - latest > VISIT_GAP ? latest : previous || null) : null;
     setCookie(c, "visites", `${lastVisit ?? 0}.${at}`, cookieOptions(c));
     c.header("Cache-Control", "no-store");
@@ -397,7 +453,7 @@ export function createApp(options: {
         now: at,
         lastVisit,
         invitations: store.invitationsOf(c.get("session")?.id ?? 0),
-        notice: NOTICES[c.req.query("fait") ?? ""],
+        notice: NOTICES.get(c.req.query("fait") ?? ""),
       }),
     );
   });
@@ -406,7 +462,7 @@ export function createApp(options: {
     const { theme } = await c.req.parseBody();
     const from = c.req.header("referer") ?? "";
     setCookie(c, "theme", themeOf(theme), { ...cookieOptions(c), httpOnly: false });
-    return c.redirect(URL.canParse(from) && new URL(from).host === c.req.header("host") ? from : "/", 303);
+    return c.redirect(URL.canParse(from) && new URL(from).origin === originOf(c) ? from : "/", 303);
   });
 
   // --- Joining -----------------------------------------------------------------------------------
@@ -430,13 +486,13 @@ export function createApp(options: {
   app.get("/connexion/google", async (c) => {
     const attempt = newAttempt();
     const value = [attempt.state, attempt.verifier, Buffer.from(nextPage(c.req.query("suite"))).toString("base64url")].join(".");
-    await setSignedCookie(c, "connexion", value, cookieKey, { ...cookieOptions(c), path: "/connexion", maxAge: TEN_MINUTES });
+    await setSignedCookie(c, "connexion", value, cookieKey, { ...cookieOptions(c), maxAge: TEN_MINUTES, prefix: onlyHere(c) });
     return c.redirect(signIn.address(attempt));
   });
 
   app.get("/connexion/retour", async (c) => {
-    const attempt = await getSignedCookie(c, cookieKey, "connexion");
-    deleteCookie(c, "connexion", { path: "/connexion" });
+    const attempt = await getSignedCookie(c, cookieKey, "connexion", onlyHere(c));
+    deleteCookie(c, "connexion", { path: "/", secure: isHttps(c), prefix: onlyHere(c) });
     if (!attempt && c.get("person")) return c.redirect("/connexion");
     const [state = "", verifier = "", coded = ""] = attempt ? attempt.split(".") : [];
     const next = Buffer.from(coded, "base64url").toString();
@@ -456,7 +512,10 @@ export function createApp(options: {
     if (!known && !admin && store.countWaiting() >= MAX_WAITING) return refuse("Trop de demandes sont en attente. Réessaie plus tard.", 503);
     const member = store.signIn(identity, admin, now());
     if (!known && !admin) announceRequest(member);
-    await setSignedCookie(c, "session", String(member.id), cookieKey, cookieOptions(c));
+    store.closeSession(await sessionOf(c));
+    const session = `${member.id}.${randomBytes(32).toString("base64url")}`;
+    store.openSession(member.id, hashOf(session), now());
+    await setSignedCookie(c, "session", session, cookieKey, { ...cookieOptions(c), prefix: onlyHere(c) });
     return c.redirect(member.status === "accepted" ? nextPage(next) : "/connexion");
   });
 
@@ -467,8 +526,9 @@ export function createApp(options: {
     return switchAlerts(c, person.id);
   });
 
-  app.post("/quitter", (c) => {
-    deleteCookie(c, "session", { path: "/" });
+  app.post("/quitter", async (c) => {
+    store.closeSession(await sessionOf(c));
+    deleteCookie(c, "session", { path: "/", secure: isHttps(c), prefix: onlyHere(c) });
     return c.redirect("/", 303);
   });
 
@@ -478,7 +538,6 @@ export function createApp(options: {
     c.header("Cache-Control", "no-store");
     const request = oauth.read(c.req.query());
     if (request.step === "stop") return page(c, "Connexion impossible", messagePage("Connexion impossible.", request.error), 400);
-    if (request.step === "refuse") return c.redirect(request.location);
     const address = `/autoriser${new URL(c.req.url).search}`;
     const session = c.get("session");
     if (!session) return c.redirect(`/connexion?suite=${encodeURIComponent(address)}`);
@@ -491,7 +550,6 @@ export function createApp(options: {
     if (!session) return c.redirect("/connexion", 303);
     const request = oauth.read(c.req.query());
     if (request.step === "stop") return page(c, "Connexion impossible", messagePage("Connexion impossible.", request.error), 400);
-    if (request.step === "refuse") return c.redirect(request.location, 303);
     const { reponse } = await c.req.parseBody();
     return c.redirect(reponse === "oui" ? oauth.approve(request.asked, session.id) : oauth.deny(request.asked), 303);
   });
@@ -500,7 +558,7 @@ export function createApp(options: {
     const person = c.get("session") && c.get("person");
     if (!person) return c.redirect("/connexion?suite=/moi");
     c.header("Cache-Control", "no-store");
-    return page(c, "Ton compte", accountPage({ person, value: person.givenName, theme: wornBy(c), notice: NOTICES[c.req.query("fait") ?? ""] }));
+    return page(c, "Ton compte", accountPage({ person, value: person.givenName, theme: wornBy(c), notice: NOTICES.get(c.req.query("fait") ?? "") }));
   });
 
   app.post("/moi", async (c) => {
@@ -529,11 +587,12 @@ export function createApp(options: {
 
   // --- Adding ------------------------------------------------------------------------------------
 
-  async function readImage(file: unknown): Promise<{ image?: Buffer; error?: string }> {
+  async function readImage(file: unknown, memberId: number): Promise<{ image?: Buffer; error?: string }> {
     if (!(file instanceof File) || !file.size) return {};
     if (file.size > MAX_IMAGE) return { error: "Cette image dépasse 8\u00a0Mo. Choisis-en une plus légère." };
     const original = Buffer.from(await file.arrayBuffer());
     const type = imageType(original);
+    if (type && !mayUpload(memberId)) return { error: "Tu as envoyé beaucoup d'images d'un coup. Réessaie dans dix minutes." };
     if (!type) return { error: "Ce format n'est pas accepté. Choisis une image PNG, JPEG ou WebP." };
     const image = await convert(original, type);
     return image ? { image } : { error: "Cette image n'a pas pu être lue. Essaie avec une autre." };
@@ -560,17 +619,20 @@ export function createApp(options: {
       canLeave: !!options.project?.coauthors.some(({ id }) => id === c.get("session")?.id),
     });
 
-  async function readForm(c: Context<Env>, self?: Project): Promise<{ values: ProjectInput; errors: FieldErrors; image?: Buffer; team?: number[] }> {
+  async function readForm(c: Context<Env>) {
     const body = await c.req.parseBody();
+    return { body, ...(await readImage(body.image, c.get("session")?.id ?? 0)) };
+  }
+
+  function checkForm(c: Context<Env>, { body, error }: Awaited<ReturnType<typeof readForm>>, self?: Project): { values: ProjectInput; errors: FieldErrors; team?: number[] } {
     const invited = body["coauteurs[]"] === undefined ? undefined : [body["coauteurs[]"]].flat().map(Number);
     const team = invited && teamFor(c, self)?.people.map(({ id }) => id).filter((id) => invited.includes(id));
-    const { values, errors } = checkProject(body as Partial<Record<keyof ProjectInput, unknown>>, self);
+    const { values, errors } = checkProject(body as Partial<Record<keyof ProjectInput, unknown>>, c.get("session")?.id ?? 0, self);
     if (Object.keys(errors).length) {
       const chosen = body.image instanceof File && body.image.size > 0;
-      return { values, team, errors: chosen ? { ...errors, image: "L'image n'est pas gardée quand il y a une erreur. Choisis ton image à nouveau." } : errors };
+      return { values, team, errors: chosen ? { ...errors, image: error ?? "L'image n'est pas gardée quand il y a une erreur. Choisis ton image à nouveau." } : errors };
     }
-    const { image, error } = await readImage(body.image);
-    return { values, team, errors: error ? { image: error } : {}, image };
+    return { values, team, errors: error ? { image: error } : {} };
   }
 
   async function keepImage(id: number, image: Buffer | undefined) {
@@ -587,23 +649,27 @@ export function createApp(options: {
   app.post("/ajouter", async (c) => {
     const session = c.get("session");
     if (!session) return c.redirect("/connexion?suite=/ajouter", 303);
-    const { values, errors, image, team } = await readForm(c);
+    const sent = await readForm(c);
+    if (!isStillIn(c)) return c.redirect("/connexion", 303);
+    const { values, errors, team } = checkForm(c, sent);
     if (Object.keys(errors).length) return page(c, "Ajouter un projet", form(c, { values, errors, team }), 400);
     const id = actions.add(values, session.id);
     if (team) store.setTeam(id, team);
-    await keepImage(id, image);
+    await keepImage(id, sent.image);
     return c.redirect(`/?fait=ajoute#projet-${id}`, 303);
   });
 
   /** Called while the form is being filled in: visits the site and suggests a title and description. */
   app.post("/lire", async (c) => {
-    if (!c.get("session")) return c.json({ error: "Reconnecte-toi pour ajouter un projet." }, 403);
+    const session = c.get("session");
+    if (!session) return c.json({ error: "Reconnecte-toi pour ajouter un projet." }, 403);
     const body = await c.req.parseBody();
     const link = parseLink(String(body.url ?? ""));
     if (!link.ok) return c.json({ error: link.error }, 400);
     const taken = store.projectByUrl(link.url);
     if (taken && taken.id !== Number(body.projet)) return c.json({ error: alreadyThere(taken) }, 409);
-    const result = await visit(link.url).catch(() => null);
+    if (!mayVisit(session.id)) return c.json({ error: TOO_MANY_VISITS }, 429);
+    const result = await visit(link.url, { by: session.id }).catch(() => null);
     return c.json({
       domain: domainOf(link.url),
       title: result?.title ?? "",
@@ -613,29 +679,39 @@ export function createApp(options: {
   });
 
   app.post("/depot", async (c) => {
-    if (!c.get("session")) return c.json({ error: "Reconnecte-toi pour vérifier ce dépôt." }, 403);
+    const session = c.get("session");
+    if (!session) return c.json({ error: "Reconnecte-toi pour vérifier ce dépôt." }, 403);
     const link = parseLink(String((await c.req.parseBody()).url ?? ""));
     if (!link.ok) return c.json({ error: link.error }, 400);
-    return c.json({ ouvert: await opens(link.url).catch(() => false) });
+    if (!mayVisit(session.id)) return c.json({ error: TOO_MANY_VISITS }, 429);
+    return c.json({ ouvert: await opens(link.url, session.id).catch(() => false) });
   });
 
   // --- One project -------------------------------------------------------------------------------
 
-  async function sendPicture(c: Context<Env>, path: string, type: "image/jpeg" | "image/gif") {
+  async function sendPicture(c: Context<Env>, path: string, type: "image/jpeg" | "image/gif", version: number | null | undefined) {
+    if (!version) return c.notFound();
     const image = await readFile(path).catch(() => null);
     if (!image) return c.notFound();
     return c.body(new Uint8Array(image), 200, {
       "Content-Type": type,
-      "Cache-Control": "public, max-age=31536000, immutable",
+      "Cache-Control": c.req.query("v") === String(version) ? "public, max-age=31536000, immutable" : "no-cache",
     });
   }
-  app.get("/apercus/:id{[0-9]+}", (c) => sendPicture(c, shotPath(Number(c.req.param("id"))), "image/jpeg"));
-  app.get("/apercus/:id{[0-9]+}/image", (c) => sendPicture(c, ownPath(Number(c.req.param("id"))), "image/jpeg"));
+  app.get("/apercus/:id{[0-9]+}", (c) => {
+    const id = Number(c.req.param("id"));
+    return sendPicture(c, shotPath(id), "image/jpeg", store.picturesOf(id)?.shotAt);
+  });
+  app.get("/apercus/:id{[0-9]+}/image", (c) => {
+    const id = Number(c.req.param("id"));
+    return sendPicture(c, ownPath(id), "image/jpeg", store.picturesOf(id)?.ownImageAt);
+  });
   app.get("/apercus/:id{[0-9]+}/:index{[0-9]+}", (c) => {
     const [id, index] = [Number(c.req.param("id")), Number(c.req.param("index"))];
-    const media = store.project(id)?.media[index];
+    const pictures = store.picturesOf(id);
+    const media = pictures?.media[index];
     if (!media) return c.notFound();
-    return sendPicture(c, mediaPath(id, index, media.type), media.type === "gif" ? "image/gif" : "image/jpeg");
+    return sendPicture(c, mediaPath(id, index, media.type), media.type === "gif" ? "image/gif" : "image/jpeg", pictures.shotAt);
   });
 
   app.get("/projet/:id{[0-9]+}/etat", (c) => {
@@ -657,22 +733,24 @@ export function createApp(options: {
   });
 
   app.post("/projet/:id{[0-9]+}/modifier", async (c) => {
+    if (!owned(c)) return notFound(c);
+    const sent = await readForm(c);
     const project = owned(c);
-    if (!project) return notFound(c);
-    const { values, errors, image, team } = await readForm(c, project);
+    if (!project || !isStillIn(c)) return notFound(c);
+    const { values, errors, team } = checkForm(c, sent, project);
     if (Object.keys(errors).length) {
       return page(c, `Modifier ${project.title}`, form(c, { values, errors, project, team }), 400);
     }
     actions.change(project, values);
     if (team) store.setTeam(project.id, team);
-    await keepImage(project.id, image);
+    await keepImage(project.id, sent.image);
     return c.redirect(`/?fait=modifie#projet-${project.id}`, 303);
   });
 
   app.post("/projet/:id{[0-9]+}/apercu", (c) => {
     const project = owned(c);
     if (!project) return notFound(c);
-    actions.refresh(project);
+    if (!actions.refresh(project, c.get("session")?.id ?? 0)) return page(c, "Aperçu", messagePage("Trop d'aperçus d'un coup.", TOO_MANY_VISITS), 429);
     return c.redirect(`/?fait=apercu#projet-${project.id}`, 303);
   });
 
@@ -722,7 +800,7 @@ export function createApp(options: {
     const body = await c.req.parseBody();
     const { values, errors } = checkVersion(project, body);
     if (Object.keys(errors).length) return versionPage(c, project, { values, errors }, 400);
-    actions.announce(project, values);
+    actions.announce(project, values, c.get("session")?.id ?? 0);
     return c.redirect(`/?fait=version#projet-${project.id}`, 303);
   });
 
@@ -740,14 +818,17 @@ export function createApp(options: {
     const project = store.project(Number(body.projet));
     if (!device) return c.json({ error: "Ce navigateur ne gère pas les notifications. Essaie avec un autre navigateur." }, 400);
     if (!project) return c.json({ error: "Ce projet a été retiré. Recharge la page pour voir la liste à jour." }, 404);
+    if (!isItself(device)) return c.json({ error: OTHER_KEYS }, 403);
     if (body.suivre !== "oui") store.unfollow(device.endpoint, project.id);
+    else if (!hasRoom(c, device)) return c.json({ error: TOO_MANY_BROWSERS }, 429);
     else if (!store.follow(device, project.id, now())) return c.json({ error: "Trop de navigateurs sont déjà abonnés. Réessaie plus tard ou préviens l'admin." }, 503);
     return c.json({ projets: store.followedBy(device.endpoint), alertes: store.alerted(device.endpoint) });
   });
 
   app.post("/abonnements/liste", async (c) => {
-    const endpoint = String((await c.req.parseBody()).endpoint);
-    return c.json({ projets: store.followedBy(endpoint), alertes: store.alerted(endpoint) });
+    const device = readDevice(await c.req.parseBody());
+    if (!device || !isItself(device)) return c.json({ projets: [], alertes: false });
+    return c.json({ projets: store.followedBy(device.endpoint), alertes: store.alerted(device.endpoint) });
   });
 
   app.get("/personnes", (c) => {
@@ -787,6 +868,7 @@ export function createApp(options: {
     app,
     /** Previews and notifications that were interrupted by a restart. */
     resume: () => {
+      store.abandonShots();
       for (const project of store.pendingShots()) startShot(project.id);
       for (const version of store.versionsToNotify()) startNotifying(version.id);
       for (const member of store.members()) {

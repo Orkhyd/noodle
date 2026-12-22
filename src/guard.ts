@@ -38,14 +38,57 @@ export function isPublicIPv4(address: string): boolean {
 
 export type Resolver = (hostname: string) => Promise<string>;
 
-export const resolvePublic: Resolver = async (hostname) => {
+const OWN_ADDRESS_LIFE = 5 * 60_000;
+const OWN_ADDRESS_TRUST = 30 * 60_000;
+const RETRY_OWN = 30_000;
+
+async function askOne(server: string, ask: (resolver: dns.Resolver) => Promise<string | undefined>): Promise<string> {
+  const resolver = new dns.Resolver({ timeout: 2000, tries: 2 });
+  resolver.setServers([server]);
+  const address = (await ask(resolver)) ?? "";
+  if (!isPublicIPv4(address)) throw new Error("No public address");
+  return address;
+}
+
+const askOwnAddress = () =>
+  Promise.any([
+    askOne("208.67.222.222", async (resolver) => (await resolver.resolve4("myip.opendns.com"))[0]),
+    askOne("216.239.32.10", async (resolver) => (await resolver.resolveTxt("o-o.myaddr.l.google.com"))[0]?.join("")),
+  ]);
+
+export function ownAddressCheck(ask: () => Promise<string>, strict: boolean, now = Date.now): (address: string) => Promise<boolean> {
+  const own = new Set<string>();
+  let askAgain = 0;
+  let trustedUntil = 0;
+  let asking: Promise<void> | undefined;
+  const learn = async () => {
+    const address = await ask().catch(() => "");
+    askAgain = now() + (address ? OWN_ADDRESS_LIFE : RETRY_OWN);
+    if (address) {
+      own.add(address);
+      trustedUntil = now() + OWN_ADDRESS_TRUST;
+    } else console.warn(`The public address of this network could not be asked.${strict && now() >= trustedUntil ? " No site is opened until it is known." : ""}`);
+  };
+  return async (address) => {
+    if (now() >= askAgain) {
+      asking ??= learn().finally(() => (asking = undefined));
+      await asking;
+    }
+    return own.has(address) || (strict && now() >= trustedUntil);
+  };
+}
+
+export const resolveWith = (isOwn: (address: string) => Promise<boolean>): Resolver => async (hostname) => {
   const addresses = net.isIP(hostname.replace(/^\[|\]$/g, ""))
     ? [hostname]
     : (await dns.lookup(hostname, { family: 4, all: true })).map((entry) => entry.address);
   const [first] = addresses;
   if (!first || !addresses.every(isPublicIPv4)) throw new Error(`Refused: ${hostname} is not a public address`);
+  if (await isOwn(first)) throw new Error(`Refused: ${hostname} is the network that hosts this site`);
   return first;
 };
+
+export const resolvePublic = resolveWith(ownAddressCheck(askOwnAddress, process.env.NODE_ENV === "production"));
 
 export async function startGuardProxy(resolve: Resolver = resolvePublic): Promise<{ url: string; close: () => void }> {
   const server = http.createServer(async (req, res) => {
@@ -68,11 +111,21 @@ export async function startGuardProxy(resolve: Resolver = resolvePublic): Promis
           timeout: 20_000,
         },
         (reply) => {
-          res.writeHead(reply.statusCode ?? 502, reply.headers);
           reply.on("error", refuse);
+          try {
+            if (!reply.statusCode || reply.statusCode < 200) throw new Error("Not an answer");
+            res.writeHead(reply.statusCode, reply.headers);
+          } catch {
+            upstream.destroy();
+            return refuse();
+          }
           reply.pipe(res);
         },
       );
+      upstream.on("upgrade", (_reply, socket) => {
+        socket.destroy();
+        refuse();
+      });
       upstream.on("timeout", () => upstream.destroy());
       upstream.on("error", refuse);
       res.on("close", () => upstream.destroy());

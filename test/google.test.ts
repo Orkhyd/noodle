@@ -68,8 +68,17 @@ test("Google's answer says who it is", async () => {
     client_secret: "secret",
     redirect_uri: "https://noodle.test/connexion/retour",
   });
-  reply = token({ ...CLAIMS, given_name: undefined, family_name: undefined });
-  assert.equal((await google.identify(answer))?.name, "zoe.martin");
+  for (const [changes, expected] of [
+    [{ name: "Zoé Martin" }, ["Zoé", "Martin"]],
+    [{ given_name: "Zoé Martin" }, ["Zoé", "Martin"]],
+    [{ given_name: "Marie Claire", family_name: "Martin" }, ["Marie Claire", "Martin"]],
+    [{ name: "zoe.martin@gmail.com" }, ["Sans prénom", ""]],
+    [{}, ["Sans prénom", ""]],
+  ] as const) {
+    reply = token({ ...CLAIMS, given_name: undefined, family_name: undefined, ...changes });
+    const identity = await google.identify(answer);
+    assert.deepEqual([identity?.name, identity?.familyName], expected, "neither a full name nor an address is shown to the class");
+  }
 });
 
 test("an answer meant for someone else, expired or not verified is refused", async () => {

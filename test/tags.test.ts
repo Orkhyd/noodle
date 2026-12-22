@@ -15,6 +15,7 @@ test("too many tags, or too long ones, are explained and kept to be corrected", 
   assert.deepEqual(many.tags, ["a", "b", "c", "d", "e", "f"]);
   assert.match(many.error ?? "", /Cinq tags au plus/);
   assert.match(readTags("x".repeat(MAX_TAG + 1), []).error ?? "", /trop long/);
+  assert.ok(readTags(Array.from({ length: 1_000_000 }, (_, i) => i).join(","), []).tags.length < 1000, "millions of tags are cut before they are read");
   for (const tag of SUGGESTED) assert.deepEqual(readTags(tag, []), { tags: [tag] });
 });
 

@@ -32,6 +32,7 @@ export function parseLink(input: string): ParsedLink {
     return { ok: false, error: "Ce lien contient un identifiant ou un mot de passe. Retire-le avant de le partager." };
   }
 
+  url.hostname = url.hostname.replace(/\.+$/, "");
   const host = url.hostname;
   if (host === "localhost" || /\.(localhost|local|lan|home|internal)$/.test(host) || host.startsWith("[")) {
     return { ok: false, error: LOCAL_LINK };

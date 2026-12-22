@@ -4,6 +4,7 @@ import { type Kind, kindOf } from "./links.ts";
 export const SUGGESTED = ["jeu", "appli mobile", "extension", "CV", "portfolio", "outil", "site vitrine", "études", "IA", "art", "musique"];
 export const MAX_TAGS = 5;
 export const MAX_TAG = 24;
+const MAX_TYPED = 1000;
 
 const FROM_ADDRESS: Partial<Record<Kind, string>> = { game: "jeu", artifact: "artefact Claude", code: "dépôt de code" };
 const KNOWN = [...SUGGESTED, "artefact Claude", "dépôt de code"];
@@ -15,7 +16,7 @@ const spell = (tag: string, used: string[]) =>
   KNOWN.find((known) => singular(known) === singular(tag)) ?? used.find((other) => keyOf(other) === keyOf(tag)) ?? tag.toLowerCase();
 
 export function readTags(given: unknown, used: string[]): { tags: string[]; error?: string } {
-  const texts = (Array.isArray(given) ? given.join(",") : String(given ?? "")).split(/[,;\n]/);
+  const texts = (Array.isArray(given) ? given.join(",") : String(given ?? "")).slice(0, MAX_TYPED).split(/[,;\n]/);
   const typed = texts.map((text) => text.replace(/\s+/g, " ").trim().replace(/^#\s*/, "")).filter(Boolean);
   const tags = [...new Set(typed.map((tag) => spell(tag, used)))];
   const long = tags.find((tag) => tag.length > MAX_TAG);

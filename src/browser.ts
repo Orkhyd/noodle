@@ -2,9 +2,10 @@ import { type Browser, type BrowserContext, type BrowserContextOptions, chromium
 import { startGuardProxy } from "./guard.ts";
 import { kindOf } from "./links.ts";
 import { chooseMedia, type ImageType, type Media } from "./media.ts";
+import { createQueue } from "./queue.ts";
 
 export type Visit = { title: string; description: string; image: Buffer; media: Media[] };
-export type Visitor = (url: string, options?: { fresh?: boolean }) => Promise<Visit | null>;
+export type Visitor = (url: string, options?: { fresh?: boolean; by?: number }) => Promise<Visit | null>;
 export type Converter = (image: Buffer, type: ImageType) => Promise<Buffer | null>;
 
 const WIDTH = 1280;
@@ -16,6 +17,11 @@ const IDLE_MS = 60_000;
 const MAX_PARALLEL = 2;
 const MAX_GIF = 5_000_000;
 const MAX_OWN_HEIGHT = 1600;
+const MAX_PIXELS = 50_000_000;
+const MAX_WAITING = 100;
+const FAILED_FOR = 30_000;
+const MAX_CACHE = 60_000_000;
+const PRIVATE_SETTING = /SECRET|TOKEN|PASSWORD|KEY|GOOGLE|ADMIN/i;
 const IMAGES_AT_ONCE = 3;
 const COMMON: BrowserContextOptions = { locale: "fr-FR", timezoneId: "Europe/Paris", acceptDownloads: false, serviceWorkers: "block" };
 
@@ -27,17 +33,16 @@ const clean = (value: unknown, max: number) =>
 
 export function createVisitor(options: { channel?: string; executablePath?: string }): {
   visit: Visitor;
-  opens: (url: string) => Promise<boolean>;
+  opens: (url: string, by?: number) => Promise<boolean>;
   convert: Converter;
   close: () => Promise<void>;
 } {
   let browser: Promise<Browser> | undefined;
   let idleTimer: NodeJS.Timeout | undefined;
-  let running = 0;
   let converting = 0;
   let lastConversion: Promise<unknown> = Promise.resolve();
-  const waiting: (() => void)[] = [];
-  const cache = new Map<string, { at: number; result: Promise<Visit | null> }>();
+  const queue = createQueue(MAX_PARALLEL, MAX_WAITING);
+  const cache = new Map<string, { at: number; size: number; result: Promise<Visit | null> }>();
   const proxy = startGuardProxy();
 
   async function open(): Promise<Browser> {
@@ -45,6 +50,8 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
     browser ??= proxy.then(({ url }) =>
       chromium.launch({
         ...options,
+        chromiumSandbox: true,
+        env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !PRIVATE_SETTING.test(name))),
         // "<-loopback>" removes Chromium's built-in exception that would let localhost skip the proxy.
         proxy: { server: url, bypass: "<-loopback>" },
         args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-quic"],
@@ -60,8 +67,9 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
   }
 
   async function copyImage(context: BrowserContext, { image, video }: { image: string; video: string }): Promise<Media | null> {
-    const page = await context.newPage();
+    let page: Page | undefined;
     try {
+      page = await context.newPage();
       const reply = await page.goto(image, { timeout: 10_000 });
       if (!reply?.ok() || !reply.headers()["content-type"]?.startsWith("image/")) return null;
       const body = await reply.body();
@@ -70,7 +78,7 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
     } catch {
       return null;
     } finally {
-      await page.close().catch(() => {});
+      await page?.close().catch(() => {});
     }
   }
 
@@ -84,6 +92,7 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
     );
     if (!wanted.length) return [];
     const context = await (await open()).newContext({ ...COMMON, viewport: { width: WIDTH, height: HEIGHT } });
+    const deadline = setTimeout(() => void context.close().catch(() => {}), 30_000);
     try {
       const copies: (Media | null)[] = [];
       for (let i = 0; i < wanted.length; i += IMAGES_AT_ONCE) {
@@ -91,6 +100,7 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
       }
       return copies.filter((copy) => copy !== null);
     } finally {
+      clearTimeout(deadline);
       await context.close().catch(() => {});
     }
   }
@@ -153,25 +163,20 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
     return { title: title ?? "", description: clean(info.description, 240), image, media };
   }
 
-  async function queued<T>(url: string, use: Parameters<typeof load<T>>[1]): Promise<T | null> {
-    if (running >= MAX_PARALLEL) await new Promise<void>((next) => waiting.push(next));
-    else running++;
-    clearTimeout(idleTimer);
-    try {
-      return await load(url, use);
-    } catch (error) {
-      console.warn(`Preview failed for ${url}: ${(error as Error).message.split("\n")[0]}`);
-      return null;
-    } finally {
-      const next = waiting.shift();
-      if (next) next();
-      else running--;
-      closeWhenIdle();
-    }
+  async function queued<T>(url: string, by: number, use: Parameters<typeof load<T>>[1]): Promise<T | null> {
+    const result = await queue.run(by, async () => {
+      clearTimeout(idleTimer);
+      return load(url, use).catch((error: Error) => {
+        console.warn(`Preview failed for ${url}: ${error.message.split("\n")[0]}`);
+        return null;
+      });
+    });
+    closeWhenIdle();
+    return result;
   }
 
   function closeWhenIdle() {
-    if (running || converting) return;
+    if (!queue.isEmpty() || converting) return;
     // Chromium holds a few hundred MB: don't keep it around between two additions.
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => void closeBrowser(), IDLE_MS);
@@ -180,18 +185,27 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
 
   async function redraw(image: Buffer, type: ImageType): Promise<Buffer | null> {
     let context: BrowserContext | undefined;
+    let deadline: NodeJS.Timeout | undefined;
     try {
-      context = await (await open()).newContext({ ...COMMON, viewport: { width: WIDTH, height: HEIGHT } });
-      const page = await context.newPage();
+      const mine = await (await open()).newContext({ ...COMMON, viewport: { width: WIDTH, height: HEIGHT } });
+      context = mine;
+      deadline = setTimeout(() => void mine.close().catch(() => {}), 20_000);
+      const page = await mine.newPage();
       const size = `max-width: ${WIDTH}px; max-height: ${MAX_OWN_HEIGHT}px`;
-      await page.setContent(`<body style="margin: 0"><img style="display: block; ${size}" src="data:${type};base64,${image.toString("base64")}">`, { timeout: 15_000 });
+      await page.setContent(`<body style="margin: 0"><img hidden src="data:${type};base64,${image.toString("base64")}">`, { timeout: 15_000 });
       const picture = page.locator("img");
-      if (!(await picture.evaluate((node: HTMLImageElement) => node.naturalWidth))) return null;
+      const pixels = await picture.evaluate((node: HTMLImageElement) => node.naturalWidth * node.naturalHeight);
+      if (!pixels || pixels > MAX_PIXELS) return null;
+      await picture.evaluate((node: HTMLImageElement, style) => {
+        node.style = style;
+        node.hidden = false;
+      }, `display: block; ${size}`);
       return await picture.screenshot({ type: "jpeg", quality: 82, timeout: 10_000 });
     } catch (error) {
       console.warn(`A picture could not be converted: ${(error as Error).message.split("\n")[0]}`);
       return null;
     } finally {
+      clearTimeout(deadline);
       await context?.close().catch(() => {});
     }
   }
@@ -208,16 +222,28 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
   }
 
   return {
-    visit(url, { fresh = false } = {}) {
+    visit(url, { fresh = false, by = 0 } = {}) {
       const now = Date.now();
       for (const [key, entry] of cache) if (now - entry.at > CACHE_MS) cache.delete(key);
       const known = cache.get(url);
       if (known && !fresh) return known.result;
-      const result = queued(url, capture);
-      cache.set(url, { at: now, result });
-      return result;
+      if (queue.isFull()) return Promise.resolve(null);
+      const entry = { at: now, size: 0, result: queued(url, by, capture) };
+      cache.delete(url);
+      cache.set(url, entry);
+      void entry.result.then((visit) => {
+        if (!visit) entry.at = Date.now() - CACHE_MS + FAILED_FOR;
+        entry.size = visit ? visit.image.length + visit.media.reduce((sum, { image }) => sum + image.length, 0) : 0;
+        let total = [...cache.values()].reduce((sum, { size }) => sum + size, 0);
+        for (const [key, { size }] of cache) {
+          if (total <= MAX_CACHE) break;
+          if (size) cache.delete(key);
+          total -= size;
+        }
+      });
+      return entry.result;
     },
-    opens: async (url) => (await queued(url, async () => true)) === true,
+    opens: async (url, by = 0) => !queue.isFull() && (await queued(url, by, async () => true)) === true,
     convert,
     async close() {
       clearTimeout(idleTimer);

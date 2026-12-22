@@ -99,7 +99,13 @@ To try it from your computer: `npm run dev`, then
 
 When a link is added, the server opens it in Chromium and takes a picture. That browser runs inside the
 network that hosts the app and opens addresses typed by other people, so all its traffic goes through
-`src/guard.ts`, which only connects to public IPv4 addresses. Keep it that way when changing `src/browser.ts`.
+`src/guard.ts`, which only connects to public IPv4 addresses, except the one of the house itself: its router would
+answer from inside. While that address is unknown, or could not be asked again for half an hour, nothing is opened online. Keep it that way when changing `src/browser.ts`.
+
+Chromium also runs in its own sandbox. In Docker, that needs `chromium-seccomp.json`: the profile of Playwright, plus `chroot`.
+
+Two sites are opened at a time, and whoever has none open goes first (`src/queue.ts`). One person can ask for 40 visits in ten minutes, and announce 5 versions of a project a day. New browsers that follow projects are
+limited to 100 an hour for each network (`src/limits.ts`). These counts start again with the server. Nobody has more than 100 projects.
 
 For a game on itch.io (`*.itch.io`), it also copies the screenshots of the page, up to 8, animated ones included,
 and the picture of the trailer. The trailer itself stays on YouTube or Vimeo, and only loads when someone plays it.

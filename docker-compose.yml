@@ -19,6 +19,7 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+      - seccomp:chromium-seccomp.json
     mem_limit: 1500m
     pids_limit: 400
     init: true
