@@ -67,6 +67,7 @@ function start() {
     }
     panel.hidden = false;
     if (selected !== card) {
+      panel.scrollTop = 0;
       selected?.classList.remove("selected");
       selected?.querySelector(".visit").removeAttribute("aria-current");
       card.classList.add("selected");
@@ -104,7 +105,7 @@ function start() {
     }
     const scroller = media.length ? carousel(media, link.textContent) : make("div", "scroller");
     if (!media.length) scroller.append(picture);
-    if (own) screen.append(picture);
+    if (own) screen.append(media.length ? scroller : picture);
     else screen.append(make("p", "address", { textContent: card.querySelector(".domain").textContent }), scroller);
     stage.querySelector(".screen")?.remove();
     stage.append(screen);
@@ -128,7 +129,8 @@ function start() {
     const side = make("div", "side");
     side.append(actions, note);
     const versions = card.querySelector(".versions")?.cloneNode(true);
-    about.replaceChildren(words, ...(versions ? [versions] : []), side);
+    const details = card.querySelector(".details")?.cloneNode(true);
+    about.replaceChildren(...[words, versions, side, details].filter(Boolean));
 
     if (animate) {
       screen.animate([{ opacity: 0, transform: "translateY(14px)" }, { opacity: 1, transform: "none" }], { duration: 320, easing: "cubic-bezier(.2,.7,.2,1)" });

@@ -1,24 +1,24 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdirSync, renameSync } from "node:fs";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { type Context, Hono } from "hono";
+import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, getSignedCookie, setCookie, setSignedCookie } from "hono/cookie";
 import { etag } from "hono/etag";
 import { secureHeaders } from "hono/secure-headers";
-import type { Converter, Visit, Visitor } from "./browser.ts";
+import type { Converter, Photographer, Visit, Visitor } from "./browser.ts";
 import { type Device, type Member, madeBy, type Project, type ProjectInput, type Store, type VersionInput } from "./db.ts";
 import { newAttempt, type SignIn } from "./google.ts";
 import { createLimit } from "./limits.ts";
 import { domainOf, MAX_LINK, parseLink } from "./links.ts";
 import { type Actions, createMcp } from "./mcp.ts";
-import { imageType, type MediaInfo } from "./media.ts";
+import { imageType, MAX_PICTURES, type MediaInfo } from "./media.ts";
 import { createOAuth, isApp } from "./oauth.ts";
 import { type Message, type Push, readDevice } from "./push.ts";
 import { countTags, readTags } from "./tags.ts";
-import { accountPage, aiPage, consentPage, decisionPage, type FieldErrors, gallery, layout, messagePage, peoplePage, projectForm, type Session, signInPage, slidesOf, type Team, themeOf, versionForm, versionLabel } from "./views.ts";
+import { accountPage, aiPage, consentPage, decisionPage, type FieldErrors, gallery, layout, messagePage, peoplePage, NEW_IMAGE, projectForm, type Session, signInPage, slidesOf, type Team, themeOf, versionForm, versionLabel } from "./views.ts";
 
 export type Config = {
   siteName: string;
@@ -37,6 +37,7 @@ const TEN_MINUTES = 600;
 const MAX_NEXT = 2700;
 const MAX_BODY = 32 * 1024;
 const MAX_IMAGE = 8 * 1024 * 1024;
+const MAX_SENT = 24 * 1024 * 1024;
 const TAKES_IMAGE = /^\/(ajouter|projet\/\d+\/modifier)$/;
 const MAX_WAITING = 200;
 /** Notifications sent at the same time. */
@@ -47,7 +48,8 @@ const MAX_ANNOUNCED = 5;
 const MAX_BROWSERS = 100;
 const MAX_UPLOADS = 30;
 const MAX_PROJECTS = 100;
-const MAX_UPLOADING = 20;
+const MAX_UPLOADING = 160 * 1024 * 1024;
+const MAX_DETAILS = 2000;
 const TOO_MANY_VISITS = "Tu as demandé beaucoup d'aperçus d'un coup. Réessaie dans dix minutes.";
 const OTHER_KEYS = "Ce navigateur s'est déjà abonné avec d'autres clés. Recharge la page et réessaie.";
 const TOO_MANY_BROWSERS = "Trop de navigateurs se sont abonnés depuis ton réseau. Réessaie dans une heure.";
@@ -57,15 +59,14 @@ const NOTICES = new Map(Object.entries({
   modifie: "Projet modifié.",
   retire: "Projet retiré.",
   apercu: "L'aperçu va être refait.",
-  image: "Ton image est retirée.",
   version: "Nouvelle version annoncée.",
   rejoint: "Tu fais maintenant partie du projet.",
   quitte: "C'est noté, tu ne fais pas partie de ce projet.",
   nom: "Ton prénom est changé.",
-  "sans-image": "Ton projet est enregistré, mais pas ton image : on n'a pas pu la garder. Modifie ton projet pour la renvoyer.",
+  "sans-image": "Ton projet est enregistré, mais pas tes images : on n'a pas pu les garder. Modifie ton projet pour les renvoyer.",
 }));
 
-const EMPTY: ProjectInput = { url: "", title: "", description: "", madeWith: "", partners: "", codeUrl: "", tags: [] };
+const EMPTY: ProjectInput = { url: "", title: "", description: "", details: "", madeWith: "", partners: "", codeUrl: "", tags: [] };
 
 function sameText(given: string, expected: string): boolean {
   const [a, b] = [Buffer.from(given), Buffer.from(expected)];
@@ -77,6 +78,7 @@ export function createApp(options: {
   visit: Visitor;
   isKnown: (url: string) => boolean;
   opens: (url: string, by?: number) => Promise<boolean | null>;
+  photograph: Photographer;
   convert: Converter;
   signIn: SignIn;
   push: Push;
@@ -87,18 +89,20 @@ export function createApp(options: {
   /** Waits before trying again to reach a push service that did not answer. */
   retryAfter?: number[];
 }) {
-  const { store, visit, isKnown, opens, convert, signIn, push, pushKey, config, now = Date.now, retryAfter = [10_000, 120_000] } = options;
+  const { store, visit, isKnown, opens, photograph, convert, signIn, push, pushKey, config, now = Date.now, retryAfter = [10_000, 120_000] } = options;
   mkdirSync(config.shotsDir, { recursive: true });
 
   const cookieKey = createHmac("sha256", store.secret()).update("google").digest("hex");
   const isAdmin = (member: Member) => config.adminEmail !== "" && member.googleId !== null && member.email === config.adminEmail;
   const adminMember = () => store.members().find(isAdmin);
   const shotPath = (id: number) => join(config.shotsDir, `${id}.jpg`);
-  const ownPath = (id: number) => join(config.shotsDir, `${id}-image.jpg`);
+  const imagePath = (id: number, name: string) => join(config.shotsDir, `${id}-${name}.jpg`);
   const mediaPath = (id: number, index: number, type: MediaInfo["type"]) => join(config.shotsDir, `${id}-${index}.${type}`);
   async function removePictures(id: number, keep: string[] = []) {
     const names = (await readdir(config.shotsDir)).filter((name) => /^\d+/.exec(name)?.[0] === String(id));
-    const paths = names.map((name) => join(config.shotsDir, name)).filter((path) => !keep.includes(path));
+    if (stopped) return;
+    const chosen = store.picturesOf(id)?.ownImages.map((name) => imagePath(id, name)) ?? [];
+    const paths = names.map((name) => join(config.shotsDir, name)).filter((path) => ![...keep, ...chosen].includes(path));
     await Promise.all(paths.map((path) => rm(path, { force: true })));
   }
   let stopped = false;
@@ -139,11 +143,11 @@ export function createApp(options: {
     if (stopped) return;
     const project = store.project(id);
     if (!project) return;
-    if (!result && !project.shotAt) await removePictures(id, [ownPath(id)]);
+    if (!result && !project.shotAt) await removePictures(id);
     if (result) {
       const files = result.media.map(({ image, type }, index) => ({ path: mediaPath(id, index, type), image }));
       await Promise.all([{ path: shotPath(id), image: result.image }, ...files].map(({ path, image }) => writeFile(path, image)));
-      await removePictures(id, [shotPath(id), ownPath(id), ...files.map(({ path }) => path)]);
+      await removePictures(id, [shotPath(id), ...files.map(({ path }) => path)]);
     }
     if (stopped) return;
     if (!store.project(id)) return removePictures(id);
@@ -234,6 +238,7 @@ export function createApp(options: {
       url: text(input.url, MAX_LINK + 1),
       title: text(input.title, 80),
       description: text(input.description, 240),
+      details: lines(input.details, MAX_DETAILS),
       madeWith: text(input.madeWith, 40),
       partners: text(input.partners, 120),
       codeUrl: text(input.codeUrl, MAX_LINK + 1),
@@ -298,6 +303,21 @@ export function createApp(options: {
       startShot(project.id, true);
       return true;
     },
+    async photograph(project, { url, phone }, memberId) {
+      if (project.ownImages.length >= MAX_PICTURES) return { error: `This project already has ${MAX_PICTURES} pictures. Take one away with arrange_pictures first.` };
+      const link = parseLink(url);
+      if (!link.ok) return { error: link.error };
+      if (!mayVisit(memberId)) return { error: "Too many pictures were asked for. Try again in ten minutes." };
+      const image = await photograph(link.url, { phone, by: memberId }).catch(() => null);
+      if (!image) return { error: "This page did not open: it may be down, or turn automated browsers away, as claude.ai does. Check the address, or send a picture taken another way." };
+      if (!sharedWith(project.id, memberId)) return { error: "This person can no longer change this project." };
+      const [id] = (await arrangeImages(project.id, [image], (before, added) => [...before, ...added])) ?? [];
+      return id ? { id, image } : { error: "The picture could not be kept. Try again later." };
+    },
+    async arrange(project, names) {
+      return (await arrangeImages(project.id, [], (before) => names.filter((name) => before.includes(name)))) !== null;
+    },
+    addressFor: (project, connectionId) => `${config.siteUrl}/images/${oauth.passFor(connectionId, project.id)}`,
     async remove(project) {
       store.remove(project.id);
       await removePictures(project.id);
@@ -309,6 +329,10 @@ export function createApp(options: {
     const member = store.member(memberId);
     return !!member && (member.status === "accepted" || isAdmin(member));
   };
+  function sharedWith(id: number, memberId: number): Project | undefined {
+    const project = store.project(id);
+    return project && mayUse(memberId) && madeBy(project, memberId) ? project : undefined;
+  }
   const oauth = createOAuth({ store, siteUrl: config.siteUrl, mayUse, now });
   const mcp = createMcp({ actions, siteName: config.siteName, siteUrl: config.siteUrl });
 
@@ -414,6 +438,47 @@ export function createApp(options: {
     return c.json({ error: "invalid_token", error_description: "Sign in to use this server." }, 401, { "WWW-Authenticate": oauth.challenge });
   });
 
+  let uploading = 0;
+  function receiving(refuse: (c: Context<Env>, reason: "busy" | "heavy") => Response | Promise<Response>): MiddlewareHandler<Env> {
+    const limited = bodyLimit({ maxSize: MAX_SENT + MAX_BODY, onError: (c) => refuse(c, "heavy") });
+    return async (c, next) => {
+      const size = Math.min(Number(c.req.header("content-length")) || Infinity, MAX_SENT + MAX_BODY);
+      if (uploading + size > MAX_UPLOADING) return refuse(c, "busy");
+      uploading += size;
+      try {
+        return await limited(c, next);
+      } finally {
+        uploading -= size;
+      }
+    };
+  }
+
+  const openedBy = (c: Context<Env>) => {
+    const pass = oauth.readPass(c.req.param("pass") ?? "");
+    const project = pass && sharedWith(pass.projectId, pass.memberId);
+    return project ? { project, memberId: pass.memberId } : null;
+  };
+  const CLOSED = "This address is wrong or too old. Call get_upload_address again.\n";
+  app.post(
+    "/images/:pass",
+    async (c, next) => (openedBy(c) ? next() : c.text(CLOSED, 404)),
+    receiving((c, reason) => (reason === "busy" ? c.text("Many pictures are arriving at once. Try again in a minute.\n", 503) : c.text("Too heavy: 24 MB at most in one go, and 8 MB for each picture.\n", 413))),
+    async (c) => {
+      const files = filesIn((await c.req.parseBody({ all: true })).image);
+      const before = openedBy(c);
+      if (!before) return c.text(CLOSED, 404);
+      if (!files.length) return c.text("No picture arrived. Send each one as a form field called image: curl -F image=@screen.png <address>\n", 400);
+      const room = MAX_PICTURES - before.project.ownImages.length;
+      if (files.length > room) return c.text(`${MAX_PICTURES} pictures at most, and there is room for ${room}. Take some away with arrange_pictures first.\n`, 409);
+      const { images, error } = await readImages(files, before.memberId);
+      if (error) return c.text(`${error}\n`, 400);
+      if (!openedBy(c)) return c.text(CLOSED, 404);
+      const added = await arrangeImages(before.project.id, images, (current, sent) => [...current, ...sent]);
+      if (!added) return c.text("The pictures could not be kept. Try again later.\n", 500);
+      return c.text(`Added to the project: ${added.join(", ")}\nSee them on ${config.siteUrl}/#projet-${before.project.id}\n`);
+    },
+  );
+
   // Forms are only accepted from this site's own pages.
   app.use(async (c, next) => {
     if (c.req.method !== "GET" && c.req.method !== "HEAD") {
@@ -436,21 +501,14 @@ export function createApp(options: {
   });
 
   const textOnly = bodyLimit({ maxSize: MAX_BODY });
-  const withImage = bodyLimit({
-    maxSize: MAX_IMAGE + MAX_BODY,
-    onError: (c) => page(c, "Image trop lourde", messagePage("Cette image est trop lourde.", "Elle ne doit pas dépasser 8\u00a0Mo. Reviens en arrière pour en choisir une plus légère."), 413),
-  });
-  let uploading = 0;
+  const withImages = receiving((c, reason) =>
+    reason === "busy"
+      ? page(c, "Trop d'images", messagePage("Beaucoup d'images arrivent en même temps.", "Reviens en arrière et réessaie dans une minute."), 503)
+      : page(c, "Images trop lourdes", messagePage("Ces images sont trop lourdes.", "Ensemble, elles ne doivent pas dépasser 24\u00a0Mo. Reviens en arrière pour en choisir moins, ou de plus légères."), 413),
+  );
   app.use(async (c, next) => {
     const isUpload = c.req.method === "POST" && TAKES_IMAGE.test(c.req.path) && Number(c.req.header("content-length") ?? Infinity) > MAX_BODY;
-    if (!c.get("session") || !isUpload) return textOnly(c, next);
-    if (uploading >= MAX_UPLOADING) return page(c, "Trop d'images", messagePage("Beaucoup d'images arrivent en même temps.", "Reviens en arrière et réessaie dans une minute."), 503);
-    uploading++;
-    try {
-      return await withImage(c, next);
-    } finally {
-      uploading--;
-    }
+    return c.get("session") && isUpload ? withImages(c, next) : textOnly(c, next);
   });
 
   app.get("/", (c) => {
@@ -606,15 +664,41 @@ export function createApp(options: {
 
   // --- Adding ------------------------------------------------------------------------------------
 
-  async function readImage(file: unknown, memberId: number): Promise<{ image?: Buffer; error?: string }> {
-    if (!(file instanceof File) || !file.size) return {};
-    if (file.size > MAX_IMAGE) return { error: "Cette image dépasse 8\u00a0Mo. Choisis-en une plus légère." };
-    const original = Buffer.from(await file.arrayBuffer());
-    const type = imageType(original);
-    if (type && !mayUpload(memberId)) return { error: "Tu as envoyé beaucoup d'images d'un coup. Réessaie dans dix minutes." };
-    if (!type) return { error: "Ce format n'est pas accepté. Choisis une image PNG, JPEG ou WebP." };
-    const image = await convert(original, type);
-    return image ? { image } : { error: "Cette image n'a pas pu être lue. Essaie avec une autre." };
+  async function readImages(files: File[], memberId: number): Promise<{ images: Buffer[]; error?: string }> {
+    const images: Buffer[] = [];
+    for (const file of files) {
+      const name = `«\u00a0${text(file.name, 60)}\u00a0»`;
+      if (file.size > MAX_IMAGE) return { images, error: `${name} dépasse 8\u00a0Mo. Choisis une image plus légère.` };
+      const original = Buffer.from(await file.arrayBuffer());
+      const type = imageType(original);
+      if (!type) return { images, error: `${name} n'a pas un format accepté. Choisis une image PNG, JPEG ou WebP.` };
+      if (!mayUpload(memberId)) return { images, error: "Tu as envoyé beaucoup d'images d'un coup. Réessaie dans dix minutes." };
+      const image = await convert(original, type);
+      if (!image) return { images, error: `${name} n'a pas pu être lue. Essaie avec une autre image.` };
+      images.push(image);
+    }
+    return { images };
+  }
+
+  async function arrangeImages(id: number, images: Buffer[], place: (before: string[], added: string[]) => string[]): Promise<string[] | null> {
+    const files = images.map((image) => ({ image, name: `image-${randomUUID()}`, draft: join(config.shotsDir, `.${randomUUID()}`) }));
+    try {
+      await Promise.all(files.map(({ draft, image }) => writeFile(draft, image)));
+      const before = store.picturesOf(id)?.ownImages;
+      if (!before) return [];
+      const added = files.map(({ name }) => name);
+      const after = place(before, added).slice(0, MAX_PICTURES);
+      for (const { draft, name } of files) renameSync(draft, imagePath(id, name));
+      store.setOwnImages(id, after);
+      const dropped = [...before, ...added].filter((name) => !after.includes(name));
+      await Promise.all(dropped.map((name) => rm(imagePath(id, name), { force: true }).catch(() => {})));
+      return added.filter((name) => after.includes(name));
+    } catch (error) {
+      console.error(`The pictures of project ${id} could not be saved`, error);
+      return null;
+    } finally {
+      await Promise.all(files.map(({ draft }) => rm(draft, { force: true }).catch(() => {})));
+    }
   }
 
   const owns = (c: Context<Env>, project: Project) => !!c.get("session")?.admin || c.get("session")?.id === project.memberId;
@@ -630,7 +714,7 @@ export function createApp(options: {
     };
   }
 
-  const form = (c: Context<Env>, options: { values: ProjectInput; errors: FieldErrors; project?: Project; team?: number[] }) =>
+  const form = (c: Context<Env>, options: { values: ProjectInput; errors: FieldErrors; project?: Project; team?: number[]; images: string[] }) =>
     projectForm({
       ...options,
       usedTags: usedTags(),
@@ -638,40 +722,40 @@ export function createApp(options: {
       canLeave: !!options.project?.coauthors.some(({ id }) => id === c.get("session")?.id),
     });
 
-  async function readForm(c: Context<Env>) {
-    const body = await c.req.parseBody();
-    return { body, ...(await readImage(body.image, c.get("session")?.id ?? 0)) };
+  async function readForm(c: Context<Env>, project?: Project) {
+    const body = await c.req.parseBody({ all: true });
+    const files = filesIn(body.image);
+    const order = body["ordre[]"] === undefined ? null : [body["ordre[]"]].flat().map(String);
+    const seen = [body["vues[]"] ?? []].flat().map(String);
+    const place = (before: string[], added: string[]) => {
+      if (!order) return [...before, ...added];
+      const waiting = [...added];
+      const placed = order.flatMap((name) => (name === NEW_IMAGE ? waiting.splice(0, 1) : before.filter((one) => one === name)));
+      const addedMeanwhile = before.filter((name) => !seen.includes(name));
+      return [...new Set([...placed, ...waiting, ...addedMeanwhile])];
+    };
+    const kept = place(project?.ownImages ?? [], []);
+    const sent = { body, files, kept, place, changes: !!order || files.length > 0 };
+    if (kept.length + files.length > MAX_PICTURES) return { ...sent, images: [], error: `${MAX_PICTURES} images au plus par projet. Choisis-en moins.` };
+    return { ...sent, ...(await readImages(files, c.get("session")?.id ?? 0)) };
   }
+  type Sent = Awaited<ReturnType<typeof readForm>>;
 
-  function checkForm(c: Context<Env>, { body, error }: Awaited<ReturnType<typeof readForm>>, self?: Project): { values: ProjectInput; errors: FieldErrors; team?: number[] } {
+  function checkForm(c: Context<Env>, { body, files, error }: Sent, self?: Project): { values: ProjectInput; errors: FieldErrors; team?: number[] } {
     const invited = body["coauteurs[]"] === undefined ? undefined : [body["coauteurs[]"]].flat().map(Number);
     const team = invited && teamFor(c, self)?.people.map(({ id }) => id).filter((id) => invited.includes(id));
     const { values, errors } = checkProject(body as Partial<Record<keyof ProjectInput, unknown>>, c.get("session")?.id ?? 0, self);
     if (Object.keys(errors).length) {
-      const chosen = body.image instanceof File && body.image.size > 0;
-      return { values, team, errors: chosen ? { ...errors, image: error ?? "L'image n'est pas gardée quand il y a une erreur. Choisis ton image à nouveau." } : errors };
+      return { values, team, errors: files.length ? { ...errors, image: error ?? "Les nouvelles images ne sont pas gardées quand il y a une erreur. Choisis-les à nouveau." } : errors };
     }
     return { values, team, errors: error ? { image: error } : {} };
   }
 
-  async function keepImage(id: number, image: Buffer | undefined): Promise<boolean> {
-    if (!image) return true;
-    const draft = join(config.shotsDir, `.${randomUUID()}`);
-    try {
-      await writeFile(draft, image);
-      await rename(draft, ownPath(id));
-      store.setOwnImage(id, now());
-      return true;
-    } catch (error) {
-      console.error(`The image of project ${id} could not be saved`, error);
-      await rm(draft, { force: true }).catch(() => {});
-      return false;
-    }
-  }
+  const keepImages = async (id: number, { images, place, changes }: Sent) => !changes || (await arrangeImages(id, images, place)) !== null;
 
   app.get("/ajouter", (c) => {
     if (!c.get("session")) return c.redirect("/connexion?suite=/ajouter");
-    return page(c, "Ajouter un projet", form(c, { values: EMPTY, errors: {} }));
+    return page(c, "Ajouter un projet", form(c, { values: EMPTY, errors: {}, images: [] }));
   });
 
   app.post("/ajouter", async (c) => {
@@ -680,10 +764,10 @@ export function createApp(options: {
     const sent = await readForm(c);
     if (!isStillIn(c)) return c.redirect("/connexion", 303);
     const { values, errors, team } = checkForm(c, sent);
-    if (Object.keys(errors).length) return page(c, "Ajouter un projet", form(c, { values, errors, team }), 400);
+    if (Object.keys(errors).length) return page(c, "Ajouter un projet", form(c, { values, errors, team, images: [] }), 400);
     const id = actions.add(values, session.id);
     if (team) store.setTeam(id, team);
-    const kept = await keepImage(id, sent.image);
+    const kept = await keepImages(id, sent);
     return c.redirect(`/?fait=${kept ? "ajoute" : "sans-image"}#projet-${id}`, 303);
   });
 
@@ -717,29 +801,31 @@ export function createApp(options: {
 
   // --- One project -------------------------------------------------------------------------------
 
-  async function sendPicture(c: Context<Env>, path: string, type: "image/jpeg" | "image/gif", version: number | null | undefined) {
-    if (!version) return c.notFound();
+  async function sendPicture(c: Context<Env>, path: string, type: "image/jpeg" | "image/gif", cache: string) {
     const image = await readFile(path).catch(() => null);
     if (!image) return c.notFound();
-    return c.body(new Uint8Array(image), 200, {
-      "Content-Type": type,
-      "Cache-Control": c.req.query("v") === String(version) ? "public, max-age=31536000, immutable" : "no-cache",
-    });
+    return c.body(new Uint8Array(image), 200, { "Content-Type": type, "Cache-Control": cache });
+  }
+  function sendShot(c: Context<Env>, path: string, type: "image/jpeg" | "image/gif", version: number | null | undefined) {
+    if (!version) return c.notFound();
+    return sendPicture(c, path, type, c.req.query("v") === String(version) ? "public, max-age=31536000, immutable" : "no-cache");
   }
   app.get("/apercus/:id{[0-9]+}", (c) => {
     const id = Number(c.req.param("id"));
-    return sendPicture(c, shotPath(id), "image/jpeg", store.picturesOf(id)?.shotAt);
+    return sendShot(c, shotPath(id), "image/jpeg", store.picturesOf(id)?.shotAt);
   });
-  app.get("/apercus/:id{[0-9]+}/image", (c) => {
+  app.get("/apercus/:id{[0-9]+}/:name{image[-0-9a-f]*}", (c) => {
     const id = Number(c.req.param("id"));
-    return sendPicture(c, ownPath(id), "image/jpeg", store.picturesOf(id)?.ownImageAt);
+    const name = c.req.param("name");
+    if (!store.picturesOf(id)?.ownImages.includes(name)) return c.notFound();
+    return sendPicture(c, imagePath(id, name), "image/jpeg", "public, max-age=31536000, immutable");
   });
   app.get("/apercus/:id{[0-9]+}/:index{[0-9]+}", (c) => {
     const [id, index] = [Number(c.req.param("id")), Number(c.req.param("index"))];
     const pictures = store.picturesOf(id);
     const media = pictures?.media[index];
     if (!media) return c.notFound();
-    return sendPicture(c, mediaPath(id, index, media.type), media.type === "gif" ? "image/gif" : "image/jpeg", pictures.shotAt);
+    return sendShot(c, mediaPath(id, index, media.type), media.type === "gif" ? "image/gif" : "image/jpeg", pictures.shotAt);
   });
 
   app.get("/projet/:id{[0-9]+}/etat", (c) => {
@@ -757,21 +843,22 @@ export function createApp(options: {
   app.get("/projet/:id{[0-9]+}/modifier", (c) => {
     const project = owned(c);
     if (!project) return notFound(c);
-    return page(c, `Modifier ${project.title}`, form(c, { values: project, errors: {}, project }));
+    return page(c, `Modifier ${project.title}`, form(c, { values: project, errors: {}, project, images: project.ownImages }));
   });
 
   app.post("/projet/:id{[0-9]+}/modifier", async (c) => {
-    if (!owned(c)) return notFound(c);
-    const sent = await readForm(c);
+    const before = owned(c);
+    if (!before) return notFound(c);
+    const sent = await readForm(c, before);
     const project = owned(c);
     if (!project || !isStillIn(c)) return notFound(c);
     const { values, errors, team } = checkForm(c, sent, project);
     if (Object.keys(errors).length) {
-      return page(c, `Modifier ${project.title}`, form(c, { values, errors, project, team }), 400);
+      return page(c, `Modifier ${project.title}`, form(c, { values, errors, project, team, images: sent.kept }), 400);
     }
     actions.change(project, values);
     if (team) store.setTeam(project.id, team);
-    const kept = await keepImage(project.id, sent.image);
+    const kept = await keepImages(project.id, sent);
     return c.redirect(`/?fait=${kept ? "modifie" : "sans-image"}#projet-${project.id}`, 303);
   });
 
@@ -780,14 +867,6 @@ export function createApp(options: {
     if (!project) return notFound(c);
     if (!actions.refresh(project, c.get("session")?.id ?? 0)) return page(c, "Aperçu", messagePage("Trop d'aperçus d'un coup.", TOO_MANY_VISITS), 429);
     return c.redirect(`/?fait=apercu#projet-${project.id}`, 303);
-  });
-
-  app.post("/projet/:id{[0-9]+}/image/retirer", async (c) => {
-    const project = owned(c);
-    if (!project) return notFound(c);
-    store.setOwnImage(project.id, null);
-    await rm(ownPath(project.id), { force: true });
-    return c.redirect(`/?fait=image#projet-${project.id}`, 303);
   });
 
   for (const [action, change, notice] of [["rejoindre", store.joinTeam, "rejoint"], ["quitter", store.leaveTeam, "quitte"]] as const) {
@@ -913,6 +992,8 @@ export function createApp(options: {
 
 const textsOf = (form: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(form).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+
+const filesIn = (value: unknown) => [value].flat().filter((file): file is File => file instanceof File && file.size > 0);
 
 function text(value: unknown, max: number): string {
   return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "";

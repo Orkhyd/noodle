@@ -14,6 +14,7 @@
 - **People choose the name shown**, from their name at the top of the page. The admin can also change it on "Personnes".
 - **The code can come with the demo.** A project has a field for its repository, shown as "Voir le code". The
   form warns when the repository cannot be opened by everyone.
+- **Details go under the project**: its features, how it works, what comes next. Lines that start with a dash make a list.
 - **Tags say what a project is** (jeu, CV, appli mobile…), and filter the page. Some are suggested, others can be made
   up; "Jeux" and "jeu" are the same one (`src/tags.ts`). The address gives some by itself: itch.io is a "jeu".
 - **An AI can do it.** Each person can connect their own (Claude, Claude Code, ChatGPT, Cursor…) from the "Mon IA"
@@ -45,6 +46,10 @@ The site is also a remote MCP server, at `PUBLIC_URL` followed by `/mcp`. The "M
   person has accepted the invitation.
 - **Tags without asking.** The tools ask the AI to tag each new project, from a fixed list. It never reads the tags of
   others, for the reason above.
+- **It makes the pictures too.** The instructions in `src/mcp.ts` tell the AI which screens to choose, and to look at each
+  picture. One that can run commands takes them itself, then sends them to an address that works for 30 minutes and for one
+  project (`get_upload_address`). The others name a page, and Noodle photographs it and shows them the result
+  (`photograph_page`). `arrange_pictures` sorts them and takes some away.
 - **Same rules as the forms.** Both go through `checkProject` and `checkVersion` in `src/app.ts`. The tools are in
   `src/mcp.ts`.
 - Access lasts an hour and renews itself. A connection that is not used for 90 days ends.
@@ -71,6 +76,7 @@ and the picture of the trailer. The trailer itself stays on YouTube or Vimeo, an
 Some sites turn automated browsers away. claude.ai does, so artifacts show their title on a coloured
 card instead of a picture.
 
-People can also send their own picture, for a browser extension or a mobile app for example. Chromium redraws it as a
-JPEG of at most 1280 by 1600, which also drops what a photo may hide, such as where it was taken. It is shown instead of
-the automatic preview, which is still taken: it comes back when the person takes their picture away.
+People can also send up to 6 pictures of their own, to show several screens, a browser extension or a mobile app. Chromium
+redraws each one as a JPEG of at most 1280 by 1600, which also drops what a photo may hide, such as where it was taken. The
+first one is the cover, and several make a carousel. They are shown instead of the automatic preview, which is still taken:
+it comes back when the person takes their pictures away.

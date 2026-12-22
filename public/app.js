@@ -150,8 +150,10 @@ if (form) {
   let current = url.value.trim();
   let request;
   const MAX_IMAGE = 8 * 1024 * 1024;
-  const kept = "own" in image.dataset ? $("img", shot).src : "";
-  const hasOwn = () => image.files.length > 0 || kept !== "";
+  const MAX_SENT = 24 * 1024 * 1024;
+  const strip = $("#pictures");
+  const max = Number(strip.dataset.max);
+  const pictures = $$("li", strip).map((tile) => ({ name: $("input", tile).value, src: $("img", tile).src }));
 
   const render = () => {
     const name = title.value.trim() || "Ton projet";
@@ -192,7 +194,7 @@ if (form) {
     current = value;
     request?.abort();
     showError("");
-    if (!hasOwn()) $("img", shot)?.remove();
+    if (!pictures.length) $("img", shot)?.remove();
     status.textContent = "";
     if (!value) return;
 
@@ -214,39 +216,90 @@ if (form) {
       suggest(title, result.title);
       suggest(description, result.description);
       render();
-      if (hasOwn()) {
-        status.textContent = "Ton image remplace l'aperçu automatique.";
+      if (pictures.length) {
+        status.textContent = REPLACED;
       } else if (result.image) {
         showImage(shot, result.image);
         status.textContent = "Voilà l'aperçu de ta carte. Tu peux changer le titre et la phrase.";
       } else {
-        status.textContent = "On n'a pas pu photographier ce site. Ajoute une image, sinon ta carte affichera son titre.";
+        status.textContent = "On n'a pas pu photographier ce site. Ajoute des images, sinon ta carte affichera son titre.";
       }
     } catch (error) {
       if (error.name !== "AbortError") status.textContent = "L'aperçu n'a pas pu être chargé. Tu peux quand même ajouter ton projet.";
     }
   };
 
-  const showOwn = async () => {
-    const [file] = image.files;
-    showError("", image);
-    if (file?.size > MAX_IMAGE) {
-      image.value = "";
-      showError("Cette image dépasse 8\u00a0Mo. Choisis-en une plus légère.", image);
-    } else if (file) {
-      const reader = new FileReader();
-      reader.addEventListener("load", () => {
-        if (image.files[0] !== file) return;
-        showImage(shot, reader.result);
-        status.textContent = "Ton image remplace l'aperçu automatique.";
-      });
-      reader.readAsDataURL(file);
-      return;
+  const REPLACED = "Tes images remplacent l'aperçu automatique.";
+  let cover = pictures[0]?.src;
+  const showCover = () => {
+    const [first] = pictures;
+    if (first?.src === cover) return;
+    cover = first?.src;
+    if (cover) {
+      showImage(shot, cover);
+      status.textContent = REPLACED;
+    } else if (!first) {
+      $("img", shot)?.remove();
+      current = "";
+      read();
     }
-    if (kept) return showImage(shot, kept);
-    $("img", shot)?.remove();
-    current = "";
-    read();
+  };
+  const button = (className, label, press) => {
+    const node = Object.assign(document.createElement("button"), { type: "button", className, ariaLabel: label, title: label });
+    node.addEventListener("click", press);
+    return node;
+  };
+  const showPictures = () => {
+    const files = new DataTransfer();
+    for (const { file } of pictures) if (file) files.items.add(file);
+    image.files = files.files;
+    strip.replaceChildren(
+      ...pictures.map((picture, index) => {
+        const tile = document.createElement("li");
+        const view = Object.assign(document.createElement("img"), { alt: `Image ${index + 1}` });
+        if (picture.src) view.src = picture.src;
+        tile.append(view, Object.assign(document.createElement("input"), { type: "hidden", name: "ordre[]", value: picture.name }));
+        if (index) tile.append(button("earlier", `Avancer l'image ${index + 1}`, () => move(index)));
+        tile.append(button("remove", `Retirer l'image ${index + 1}`, () => remove(index)));
+        return tile;
+      }),
+    );
+    showCover();
+  };
+  const move = (index) => {
+    pictures.splice(index - 1, 0, ...pictures.splice(index, 1));
+    showPictures();
+    $("button", strip.children[index - 1]).focus();
+  };
+  const remove = (index) => {
+    pictures.splice(index, 1);
+    showError("", image);
+    showPictures();
+    ($(".remove", strip.children[Math.min(index, pictures.length - 1)] ?? form) ?? image).focus();
+  };
+  const addPictures = () => {
+    showError("", image);
+    const chosen = [...image.files];
+    let weight = pictures.reduce((sum, { file }) => sum + (file?.size ?? 0), 0);
+    for (const file of chosen) {
+      weight += file.size;
+      if (file.size > MAX_IMAGE) showError(`«\u00a0${file.name}\u00a0» dépasse 8\u00a0Mo. Choisis une image plus légère.`, image);
+      else if (pictures.length >= max) showError(`${max} images au plus par projet. Retires-en une pour en ajouter une autre.`, image);
+      else if (weight > MAX_SENT) showError("Ensemble, tes images dépassent 24\u00a0Mo. Enregistre celles-ci, puis reviens ajouter les autres.", image);
+      else {
+        const picture = { name: "nouvelle", src: "", file };
+        pictures.push(picture);
+        const reader = new FileReader();
+        reader.addEventListener("load", () => {
+          picture.src = reader.result;
+          showPictures();
+        });
+        reader.readAsDataURL(file);
+        continue;
+      }
+      weight -= file.size;
+    }
+    showPictures();
   };
 
   const suggestions = $$("[data-suggest]");
@@ -271,7 +324,8 @@ if (form) {
   $(".suggestions").hidden = false;
   showSuggestions();
   tags.addEventListener("input", showSuggestions);
-  image.addEventListener("change", showOwn);
+  image.addEventListener("change", addPictures);
+  if (pictures.length) showPictures();
   codeUrl.addEventListener("change", checkCode);
   url.addEventListener("change", read);
   url.addEventListener("paste", () => setTimeout(read));

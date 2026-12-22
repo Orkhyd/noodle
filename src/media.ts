@@ -3,6 +3,7 @@ export type MediaInfo = Pick<Media, "type" | "video">;
 
 export type ImageType = "image/png" | "image/jpeg" | "image/webp";
 
+export const MAX_PICTURES = 6;
 const MAX_IMAGES = 8;
 
 export function imageType(image: Buffer): ImageType | null {

@@ -11,6 +11,7 @@ type Reply = { status: 200 | 201 | 400; body: Record<string, unknown> };
 const MINUTE = 60_000;
 const CODE_LIFE = 5 * MINUTE;
 const ACCESS_LIFE = 60 * MINUTE;
+const PASS_LIFE = 30 * MINUTE;
 const IDLE_LIFE = 90 * 24 * 60 * MINUTE;
 const RETRY_GRACE = MINUTE;
 const MAX_CLIENT = 800;
@@ -193,6 +194,14 @@ export function createOAuth(options: { store: Store; siteUrl: string; mayUse: (m
     },
 
     connectionsOf: (memberId: number) => store.connectionsOf(memberId).filter((connection) => !isOver(connection)),
+
+    passFor: (connectionId: number, projectId: number) => seal("pass", [connectionId, projectId, now() + PASS_LIFE]),
+    readPass(pass: string): { memberId: number; projectId: number } | null {
+      const [id, projectId, expires] = open<[number, number, number]>("pass", pass) ?? [];
+      if (id === undefined || projectId === undefined || expires === undefined || expires < now()) return null;
+      const connection = store.connection(id);
+      return connection && mayUse(connection.memberId) ? { memberId: connection.memberId, projectId } : null;
+    },
 
     authenticate(header: string | undefined): Access | null {
       const [id, expires] = open<[number, number]>("access", /^Bearer +(\S+)$/i.exec(header ?? "")?.[1] ?? "") ?? [];

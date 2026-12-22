@@ -6,6 +6,7 @@ import { createQueue } from "./queue.ts";
 
 export type Visit = { title: string; description: string; image: Buffer; media: Media[] };
 export type Visitor = (url: string, options?: { fresh?: boolean; by?: number; patient?: boolean; starting?: () => void }) => Promise<Visit | null>;
+export type Photographer = (url: string, options: { phone: boolean; by: number }) => Promise<Buffer | null>;
 export type Converter = (image: Buffer, type: ImageType) => Promise<Buffer | null>;
 
 const WIDTH = 1280;
@@ -24,6 +25,9 @@ const MAX_CACHE = 60_000_000;
 const PRIVATE_SETTING = /SECRET|TOKEN|PASSWORD|KEY|GOOGLE|ADMIN/i;
 const IMAGES_AT_ONCE = 3;
 const COMMON: BrowserContextOptions = { locale: "fr-FR", timezoneId: "Europe/Paris", acceptDownloads: false, serviceWorkers: "block", reducedMotion: "reduce" };
+const SITE: BrowserContextOptions = { viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: 0.75 };
+const COMPUTER: BrowserContextOptions = { viewport: { width: WIDTH, height: HEIGHT } };
+const PHONE: BrowserContextOptions = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
 
 /** Titles left over from project templates say nothing about the project. */
 const TEMPLATE_TITLE = /^(vite( \+ .+| app)?|react app|create next app|next\.js|document|untitled|home|index|my app|app)$/i;
@@ -35,6 +39,7 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
   visit: Visitor;
   isKnown: (url: string) => boolean;
   opens: (url: string, by?: number) => Promise<boolean | null>;
+  photograph: Photographer;
   convert: Converter;
   close: () => Promise<void>;
 } {
@@ -106,8 +111,8 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
     }
   }
 
-  async function load<T>(url: string, use: (page: Page, turnedAway: () => boolean) => Promise<T | null>): Promise<T | null> {
-    const context = await (await open()).newContext({ ...COMMON, viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: 0.75 });
+  async function load<T>(url: string, use: (page: Page, turnedAway: () => boolean) => Promise<T | null>, view = SITE): Promise<T | null> {
+    const context = await (await open()).newContext({ ...COMMON, ...view });
     const deadline = setTimeout(() => void context.close().catch(() => {}), 40_000);
     try {
       const page = await context.newPage();
@@ -164,11 +169,17 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
     return { title: title ?? "", description: clean(info.description, 240), image, media };
   }
 
-  async function queued<T>(url: string, by: number, use: Parameters<typeof load<T>>[1], starting?: () => void): Promise<T | null> {
+  async function snap(page: Page, turnedAway: () => boolean): Promise<Buffer | null> {
+    await page.waitForLoadState("networkidle", { timeout: 6_000 }).catch(() => {});
+    await page.waitForTimeout(700);
+    return turnedAway() ? null : page.screenshot({ type: "jpeg", quality: 82, animations: "disabled", timeout: 10_000 });
+  }
+
+  async function queued<T>(url: string, by: number, use: Parameters<typeof load<T>>[1], { starting, view }: { starting?: (() => void) | undefined; view?: BrowserContextOptions } = {}): Promise<T | null> {
     const result = await queue.run(by, async () => {
       clearTimeout(idleTimer);
       starting?.();
-      return load(url, use).catch((error: Error) => {
+      return load(url, use, view).catch((error: Error) => {
         console.warn(`Preview failed for ${url}: ${error.message.split("\n")[0]}`);
         return null;
       });
@@ -230,7 +241,7 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
       const known = cache.get(url);
       if (known && !fresh) return known.result;
       if (!patient && queue.isFull()) return Promise.resolve(null);
-      const entry = { at: now, size: 0, result: queued(url, by, capture, starting) };
+      const entry = { at: now, size: 0, result: queued(url, by, capture, { starting }) };
       cache.delete(url);
       cache.set(url, entry);
       void entry.result.then((visit) => {
@@ -252,6 +263,9 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
     async opens(url, by = 0) {
       if (queue.isFull()) return null;
       return (await queued(url, by, async (page) => asksToSignIn(url) || !asksToSignIn(page.url()))) === true;
+    },
+    async photograph(url, { phone, by }) {
+      return queue.isFull() ? null : queued(url, by, snap, { view: phone ? PHONE : COMPUTER });
     },
     convert,
     async close() {

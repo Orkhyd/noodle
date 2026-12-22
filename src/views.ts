@@ -2,6 +2,7 @@ import { html, raw } from "hono/html";
 import { periodOf, shortDate, since } from "./dates.ts";
 import { type Connection, type Member, madeBy, type Project, type ProjectInput, type Version, type VersionInput } from "./db.ts";
 import { domainOf, forgeOf, kindOf } from "./links.ts";
+import { MAX_PICTURES } from "./media.ts";
 import { isApp, isLocal } from "./oauth.ts";
 import { countTags, SUGGESTED, tagsOf } from "./tags.ts";
 
@@ -12,6 +13,7 @@ export type Site = { name: string; className: string; url: string };
 export type Theme = "auto" | "light" | "dark";
 export type FieldErrors = Partial<Record<keyof ProjectInput | "image", string>>;
 
+export const NEW_IMAGE = "nouvelle";
 const SHOWN_TAGS = 12;
 const PROPOSED_TAGS = 16;
 
@@ -86,12 +88,16 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
 </html>`;
 }
 
-type Pictured = Pick<Project, "id" | "title" | "shotAt" | "shotPending" | "ownImageAt">;
+type Pictured = Pick<Project, "id" | "title" | "shotAt" | "shotPending" | "ownImages">;
 
-const isPending = (project: Pictured) => !project.ownImageAt && project.shotPending;
+const isPending = (project: Pictured) => !project.ownImages.length && project.shotPending;
 
-function pictureOf({ id, shotAt, ownImageAt }: Pictured): string {
-  if (ownImageAt) return `/apercus/${id}/image?v=${ownImageAt}`;
+const ownPictures = ({ id, ownImages }: Pick<Project, "id" | "ownImages">) => ownImages.map((name) => `/apercus/${id}/${name}`);
+
+function pictureOf(project: Pictured): string {
+  const { id, shotAt } = project;
+  const [cover] = ownPictures(project);
+  if (cover) return cover;
   return shotAt ? `/apercus/${id}?v=${shotAt}` : "";
 }
 
@@ -104,8 +110,22 @@ function shot(project: Pictured): Markup {
   </div>`;
 }
 
-export const slidesOf = (project: Project) =>
-  project.ownImageAt ? [] : project.media.map(({ video }, index) => ({ src: `/apercus/${project.id}/${index}?v=${project.shotAt}`, video }));
+export function slidesOf(project: Project): { src: string; video: string }[] {
+  const own = ownPictures(project);
+  if (own.length) return own.length > 1 ? own.map((src) => ({ src, video: "" })) : [];
+  return project.media.map(({ video }, index) => ({ src: `/apercus/${project.id}/${index}?v=${project.shotAt}`, video }));
+}
+
+function detailsOf(text: string): Markup {
+  const blocks: { listed: boolean; lines: string[] }[] = [];
+  for (const line of text.split("\n")) {
+    const item = /^[-–•*]\s+(.+)$/.exec(line)?.[1];
+    const last = blocks.at(-1);
+    if (item && last?.listed) last.lines.push(item);
+    else blocks.push({ listed: !!item, lines: [item ?? line] });
+  }
+  return html`<div class="details">${blocks.map(({ listed, lines }) => (listed ? html`<ul>${lines.map((line) => html`<li>${line}</li>`)}</ul>` : html`<p>${lines[0]}</p>`))}</div>`;
+}
 
 function versionLine(version: Version, now: number): Markup {
   return html`<p><strong>${versionLabel(version.name)}</strong>, <time datetime="${new Date(version.createdAt).toISOString()}">${shortDate(version.createdAt, now)}</time></p>
@@ -120,13 +140,14 @@ function card(project: Project, now: number, options: { sticker: string; version
   const bare = !pictureOf(project) && !isPending(project);
   const tags = tagsOf(project);
   const others = [...project.coauthors.map(({ name }) => personLink(name)), ...(project.partners ? [html`${project.partners}`] : [])];
-  const words = [project.title, ...tags, project.description, project.author, ...project.coauthors.map(({ name }) => name), project.partners, project.madeWith, domainOf(project.url)];
-  return html`<li class="card" id="projet-${project.id}" data-kind="${kind}" data-tags="${JSON.stringify(tags)}" data-words="${words.join(" ")}" data-media="${JSON.stringify(slidesOf(project))}" ${project.ownImageAt ? "data-own" : ""}>
+  const words = [project.title, ...tags, project.description, project.details, project.author, ...project.coauthors.map(({ name }) => name), project.partners, project.madeWith, domainOf(project.url)];
+  return html`<li class="card" id="projet-${project.id}" data-kind="${kind}" data-tags="${JSON.stringify(tags)}" data-words="${words.join(" ")}" data-media="${JSON.stringify(slidesOf(project))}" ${project.ownImages.length ? "data-own" : ""}>
     ${shot(project)}
     ${options.sticker ? html`<span class="sticker">${options.sticker}</span>` : ""}
     <h3><a class="visit" href="${project.url}" target="_blank" rel="noopener">${project.title}</a></h3>
     <p class="domain">${domainOf(project.url)}</p>
     ${project.description ? html`<p class="description">${project.description}</p>` : ""}
+    ${project.details ? detailsOf(project.details) : ""}
     ${tags.length ? html`<p class="tags">${tags.map((tag) => html`<a href="/?tag=${encodeURIComponent(tag)}" data-tag="${tag}">${tag}</a>`)}</p>` : ""}
     <p class="meta">
       ${personLink(project.author)}${others.length ? html` avec ${others.map((other, index) => html`${index ? ", " : ""}${other}`)}` : ""}, <time datetime="${new Date(project.createdAt).toISOString()}">${shortDate(project.createdAt, now)}</time>
@@ -137,7 +158,7 @@ function card(project: Project, now: number, options: { sticker: string; version
             ${project.madeWith ? html`<a href="/?q=${encodeURIComponent(project.madeWith)}" data-search="${project.madeWith}">${project.madeWith}</a>` : ""}
             ${project.codeUrl ? html`<a class="code" data-forge="${forgeOf(project.codeUrl)}" href="${project.codeUrl}" target="_blank" rel="noopener">Voir le code</a>` : ""}
             ${options.mine && !project.codeUrl && kind !== "code" ? html`<a href="/projet/${project.id}/modifier#codeUrl">Ajouter le dépôt</a>` : ""}
-            ${options.mine && bare ? html`<a href="/projet/${project.id}/modifier#image">Ajouter une image</a>` : ""}
+            ${options.mine && bare ? html`<a href="/projet/${project.id}/modifier#image">Ajouter des images</a>` : ""}
             ${
               options.canEdit
                 ? html`<a href="/projet/${project.id}/version">Annoncer une version</a>
@@ -324,7 +345,8 @@ export function aiPage(options: { siteName: string; address: string; connections
     <h2>Ce que tu peux lui dire</h2>
     <ul class="steps">
       <li>«\u00a0Ajoute ce projet sur ${siteName}.\u00a0»</li>
-      <li>«\u00a0Ajoute des tags à mes projets sur ${siteName}.\u00a0»</li>
+      <li>«\u00a0Fais 4 captures de mon projet et mets-les sur ${siteName}.\u00a0»</li>
+      <li>«\u00a0Décris les fonctionnalités de mon projet sur ${siteName}.\u00a0»</li>
       <li>«\u00a0Mets à jour la description de mon jeu sur ${siteName}.\u00a0»</li>
       <li>«\u00a0Annonce la version 2 sur ${siteName}, avec ce qu'on vient de changer.\u00a0»</li>
     </ul>
@@ -426,20 +448,33 @@ const teamField = ({ people, chosen }: Team) => html`<fieldset class="team">
     <p class="hint">Chaque personne verra une invitation sur la page d'accueil. Si elle accepte, elle pourra modifier le projet et annoncer des versions.</p>
   </fieldset>`;
 
+const imagesField = (options: { project?: Project | undefined; images: string[]; error: string | undefined }) => html`<div class="field">
+    <label for="image">Images <span>facultatif</span></label>
+    <input type="hidden" name="ordre[]" value="">
+    ${options.project?.ownImages.map((name) => html`<input type="hidden" name="vues[]" value="${name}">`) ?? ""}
+    <ul class="pictures" id="pictures" data-max="${MAX_PICTURES}">${options.images.map(
+      (name, index) => html`<li><img src="/apercus/${options.project?.id}/${name}" alt="Image ${index + 1}"><label><input type="checkbox" name="ordre[]" value="${name}" checked> Garder</label></li>`,
+    )}</ul>
+    <input id="image" name="image" type="file" multiple accept="image/png,image/jpeg,image/webp" aria-describedby="image-erreur image-aide" ${options.error ? raw('aria-invalid="true"') : ""}>
+    <p class="error" id="image-erreur" role="alert" ${options.error ? "" : "hidden"}>${options.error ?? ""}</p>
+    <p class="hint" id="image-aide">Jusqu'à ${MAX_PICTURES}, la première sert de couverture. Elles remplacent l'aperçu automatique : pratique pour montrer plusieurs écrans, une extension ou une appli mobile. PNG, JPEG ou WebP, 8\u00a0Mo max chacune.</p>
+  </div>`;
+
 export function projectForm(options: {
   values: ProjectInput;
   errors: FieldErrors;
   usedTags: string[];
   team: Team | null;
   canLeave: boolean;
+  images: string[];
   /** Set when editing. */
   project?: Project;
 }): Markup {
-  const { values, errors, usedTags, team, canLeave, project } = options;
+  const { values, errors, usedTags, team, canLeave, images, project } = options;
   const proposed = [...new Set([...SUGGESTED, ...usedTags])].slice(0, PROPOSED_TAGS);
   const input = (name: Exclude<keyof ProjectInput, "tags">, label: string, config: FieldOptions) => field(name, label, values[name], errors[name], config);
 
-  const sample = project ?? { id: 0, title: values.title || "Ton projet", shotAt: null, shotPending: 0, ownImageAt: null };
+  const sample = project ?? { id: 0, title: values.title || "Ton projet", shotAt: null, shotPending: 0, ownImages: [] };
 
   return html`<section class="editor">
     <div>
@@ -462,17 +497,19 @@ export function projectForm(options: {
           optional: true,
           attributes: 'maxlength="240" rows="3"',
         })}
+        ${input("details", "Détails", {
+          textarea: true,
+          optional: true,
+          attributes: 'maxlength="2000" rows="6"',
+          hint: "Les fonctionnalités, comment ça marche, ce qui arrive bientôt… Commence une ligne par un tiret pour faire une liste.",
+        })}
         ${field("tags", "Tags", values.tags.join(", "), errors.tags, {
           optional: true,
           attributes: 'autocomplete="off" autocapitalize="none" placeholder="jeu, quiz"',
           hint: "Pour aider les autres à trouver ton projet. 5 max, séparés par des virgules.",
         })}
         <div class="suggestions" role="group" aria-label="Tags proposés" hidden>${proposed.map((tag) => html`<button type="button" data-suggest="${tag}" aria-pressed="false">${tag}</button>`)}</div>
-        ${field("image", "Image", "", errors.image, {
-          optional: true,
-          attributes: `type="file" accept="image/png,image/jpeg,image/webp" ${project?.ownImageAt ? "data-own" : ""}`,
-          hint: `${project?.ownImageAt ? "Choisis un nouveau fichier pour remplacer ton image." : "Remplace l'aperçu automatique. Pratique pour mettre une capture d'extension ou d'appli mobile."} PNG, JPEG ou WebP, 8\u00a0Mo max.`,
-        })}
+        ${imagesField({ project, images, error: errors.image })}
         ${input("madeWith", "Fait avec", { optional: true, attributes: 'maxlength="40" list="outils" autocomplete="off"' })}
         <datalist id="outils">${TOOLS.map((tool) => html`<option value="${tool}"></option>`)}</datalist>
         ${team?.people.length ? teamField(team) : ""}
@@ -486,11 +523,7 @@ export function projectForm(options: {
       ${
         project
           ? html`<div class="danger">
-              ${
-                project.ownImageAt
-                  ? html`<form method="post" action="/projet/${project.id}/image/retirer"><button class="link">Retirer mon image</button></form>`
-                  : html`<form method="post" action="/projet/${project.id}/apercu"><button class="link">Refaire l'aperçu</button></form>`
-              }
+              ${project.ownImages.length ? "" : html`<form method="post" action="/projet/${project.id}/apercu"><button class="link">Refaire l'aperçu</button></form>`}
               ${canLeave ? html`<form method="post" action="/projet/${project.id}/quitter"><button class="link">Quitter le projet</button></form>` : ""}
               ${
                 team

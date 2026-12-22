@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createECDH } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -43,6 +43,7 @@ function setup() {
       return web.reply;
     },
     opens: async () => (web.repo === undefined ? (await web.reply) !== null : web.repo),
+    photograph: async () => null,
     convert: async (image: Buffer) => {
       web.converting?.();
       await web.hold;
@@ -65,7 +66,7 @@ function setup() {
   /** A visitor with their own cookies. */
   const visitor = () => {
     const jar = new Map<string, string>();
-    const send = async (path: string, form?: Record<string, string | File | string[]>, headers: Record<string, string> = {}) => {
+    const send = async (path: string, form?: Form, headers: Record<string, string> = {}) => {
       const reply = await app.request(path, {
         method: form ? "POST" : "GET",
         body: form ? bodyOf(form) : undefined,
@@ -93,14 +94,17 @@ function setup() {
   return { store, clock, web, phone, visitor, shotsDir, stop, restart: () => createApp(options).resume() };
 }
 
-const bodyOf = (form: Record<string, string | File | string[]>) => {
-  const files = Object.values(form).some((value) => value instanceof File);
+type Form = Record<string, string | File | (string | File)[]>;
+const bodyOf = (form: Form) => {
+  const files = Object.values(form).flat().some((value) => value instanceof File);
   const body = files ? new FormData() : new URLSearchParams();
   for (const [name, value] of Object.entries(form)) for (const one of [value].flat()) body.append(name, one as string);
   return body;
 };
 const PNG = "\x89PNG\r\n\x1a\n";
 const picture = (content: string, start = PNG) => new File([Buffer.from(start + content, "latin1")], "capture.png", { type: "image/png" });
+
+const addressesOf = (store: ReturnType<typeof openStore>, id = 1) => store.project(id)?.ownImages.map((name) => `/apercus/${id}/${name}`) ?? [];
 
 const settle = () => new Promise((done) => setTimeout(done, 30));
 
@@ -184,36 +188,86 @@ test("a project can come with its own picture, which stays until its author take
   web.reply = null;
   assert.equal((await zoe.send("/ajouter", { url: "chromewebstore.google.com/detail/a", title: "Extension" })).location, "/?fait=ajoute#projet-1");
   await settle();
-  assert.match((await zoe.send("/")).body, /href="\/projet\/1\/modifier#image">Ajouter une image/);
-  assert.doesNotMatch((await tom.send("/")).body, /Ajouter une image/);
+  assert.match((await zoe.send("/")).body, /href="\/projet\/1\/modifier#image">Ajouter des images/);
+  assert.doesNotMatch((await tom.send("/")).body, /Ajouter des images/);
 
   const values = { url: "chromewebstore.google.com/detail/a", title: "Extension" };
   assert.equal((await zoe.send("/projet/1/modifier", { ...values, image: picture("un") })).status, 303);
-  const at = store.project(1)?.ownImageAt;
+  const own = addressesOf(store)[0] ?? "";
   const home = (await visitor().send("/")).body;
-  assert.ok(home.includes(`src="/apercus/1/image?v=${at}"`) && home.includes("data-own"));
-  assert.doesNotMatch((await zoe.send("/")).body, /Ajouter une image/);
-  assert.equal((await visitor().send("/apercus/1/image")).body, "converti un");
+  assert.ok(home.includes(`src="${own}"`) && home.includes("data-own") && home.includes('data-media="[]"'));
+  assert.doesNotMatch((await zoe.send("/")).body, /Ajouter des images/);
+  assert.equal((await visitor().send(own)).body, "converti un");
 
   web.reply = { title: "", description: "", image: Buffer.from("site"), media: [] };
   await zoe.send("/projet/1/version", { name: "2", changes: "Mieux" });
   await zoe.send("/projet/1/modifier", { ...values, title: "Mon extension", image: new File([], "") });
   await settle();
   assert.equal(store.project(1)?.title, "Mon extension");
-  assert.equal((await visitor().send("/apercus/1/image")).body, "converti un", "neither a version nor an edit replaces it");
+  assert.equal((await visitor().send(own)).body, "converti un", "neither a version nor an edit replaces it");
 
-  assert.equal((await tom.send("/projet/1/image/retirer", {})).status, 404);
-  assert.match((await zoe.send("/projet/1/modifier")).body, /Retirer mon image/);
-  assert.equal((await zoe.send("/projet/1/image/retirer", {})).location, "/?fait=image#projet-1");
-  assert.equal((await visitor().send("/apercus/1/image")).status, 404);
+  assert.doesNotMatch((await zoe.send("/projet/1/modifier")).body, /Refaire l'aperçu/);
+  await zoe.send("/projet/1/modifier", { ...values, "vues[]": store.project(1)?.ownImages ?? [], "ordre[]": "" });
+  assert.equal((await visitor().send(own)).status, 404);
+  assert.match((await zoe.send("/projet/1/modifier")).body, /Refaire l'aperçu/);
   assert.match((await visitor().send("/")).body, /src="\/apercus\/1\?v=\d+"/, "the automatic preview is back");
   assert.deepEqual(readdirSync(shotsDir), ["1.jpg"]);
 
   await zoe.send("/ajouter", { url: "zoe.fr/appli", title: "Appli", image: picture("deux") });
   await settle();
-  assert.equal((await visitor().send("/apercus/2/image")).body, "converti deux");
+  assert.equal((await visitor().send(addressesOf(store, 2)[0] ?? "")).body, "converti deux");
   await zoe.send("/projet/2/retirer", {});
   assert.deepEqual(readdirSync(shotsDir), ["1.jpg"]);
+});
+
+test("a project shows several pictures, in the order its author chose", async () => {
+  const { visitor, store, shotsDir } = setup();
+  const zoe = visitor();
+  await zoe.join("Zoé");
+  const values = { url: "a.fr", title: "A" };
+  const names = () => store.project(1)?.ownImages ?? [];
+  const shown = async () => Promise.all(addressesOf(store).map(async (address) => (await visitor().send(address)).body.replace("converti ", "")));
+  await zoe.send("/ajouter", { ...values, image: ["un", "deux", "trois"].map((content) => picture(content)) });
+  await settle();
+  assert.deepEqual(await shown(), ["un", "deux", "trois"]);
+  const slides = addressesOf(store).map((src) => ({ src, video: "" }));
+  const home = (await visitor().send("/")).body;
+  assert.ok(home.includes(`<img src="${slides[0]?.src}"`), "the first one is the cover");
+  assert.ok(home.includes(`data-media="${JSON.stringify(slides).replaceAll('"', "&quot;")}"`));
+
+  const [first = "", second = "", third = ""] = names();
+  await zoe.send("/projet/1/modifier", { ...values, "vues[]": names(), "ordre[]": ["", third, "nouvelle", first, "../1", first], image: picture("quatre") });
+  assert.deepEqual(await shown(), ["trois", "quatre", "un"]);
+  assert.equal((await visitor().send(`/apercus/1/${second}`)).status, 404);
+  assert.equal(readdirSync(shotsDir).filter((name) => name.includes("image")).length, 3, "the one taken away is deleted");
+
+  const form = names();
+  await zoe.send("/projet/1/modifier", { ...values, image: picture("cinq") });
+  await zoe.send("/projet/1/modifier", { ...values, "vues[]": form, "ordre[]": ["", ...form.slice(1)] });
+  assert.deepEqual(await shown(), ["quatre", "un", "cinq"], "a picture added while the form was open is not lost");
+
+  const wrong = await zoe.send("/projet/1/modifier", { ...values, title: "", "vues[]": names(), "ordre[]": ["", names()[2] ?? "", names()[0] ?? ""] });
+  assert.equal(wrong.status, 400);
+  assert.deepEqual([...wrong.body.matchAll(/value="(image-[-\w]+)" checked/g)].map(([, name]) => name), [names()[2], names()[0]], "a mistake elsewhere does not undo the order");
+  assert.equal(names().length, 3);
+
+  const many = await zoe.send("/projet/1/modifier", { ...values, image: ["a", "b", "c", "d"].map((content) => picture(content)) });
+  assert.match(many.body, /6 images au plus/);
+  assert.equal(names().length, 3);
+});
+
+test("the details of a project are shown as lines and lists", async () => {
+  const { visitor, store } = setup();
+  const zoe = visitor();
+  await zoe.join("Zoé");
+  await zoe.send("/ajouter", { url: "a.fr", title: "A", details: "Un jeu de cartes.\r\n\r\n- Deux joueurs\r\n•  Un  classement\r\n-5 points\r\n- <b>Sons</b>" });
+  assert.equal(store.project(1)?.details, "Un jeu de cartes.\n- Deux joueurs\n• Un classement\n-5 points\n- <b>Sons</b>");
+  const home = (await visitor().send("/")).body;
+  assert.ok(home.includes('<div class="details"><p>Un jeu de cartes.</p><ul><li>Deux joueurs</li><li>Un classement</li></ul><p>-5 points</p><ul><li>&lt;b&gt;Sons&lt;/b&gt;</li></ul></div>'));
+  assert.match(home, /data-words="[^"]*classement/, "the search finds them");
+  assert.match((await zoe.send("/projet/1/modifier")).body, />Un jeu de cartes\.\n- Deux joueurs/);
+  await zoe.send("/projet/1/modifier", { url: "a.fr", title: "A", details: "x".repeat(3000) });
+  assert.equal(store.project(1)?.details.length, 2000);
 });
 
 test("tags say what a project is, and everybody can filter with them", async () => {
@@ -421,8 +475,8 @@ test("a picture that cannot be used is explained, and nothing is added", async (
     assert.match(reply.body, reason);
     assert.match(reply.body, /value="Appli"/);
   }
-  assert.match((await add(picture("un"), "")).body, /Choisis ton image à nouveau/);
-  assert.equal((await add(picture("x".repeat(10 * 1024 * 1024)))).status, 413);
+  assert.match((await add(picture("un"), "")).body, /Choisis-les à nouveau/);
+  assert.equal((await add(picture("x".repeat(25 * 1024 * 1024)))).status, 413);
   assert.equal((await visitor().send("/ajouter", { url: "a.fr", title: "A", image: picture("x".repeat(100_000)) })).status, 413, "only accepted people may send pictures");
   assert.equal(store.projects().length, 0);
 });
@@ -733,7 +787,7 @@ test("while a picture is being read, what others change is not lost", async () =
   const [zoe, tom] = [visitor(), visitor()];
   await zoe.join("Zoé");
   await tom.join("Tom");
-  for (let i = 1; i < 100; i++) store.add({ url: `https://${i}.fr/`, title: `${i}`, description: "", madeWith: "", partners: "", codeUrl: "", tags: ["avant"] }, 1, clock.now);
+  for (let i = 1; i < 100; i++) store.add({ url: `https://${i}.fr/`, title: `${i}`, description: "", madeWith: "", partners: "", details: "", codeUrl: "", tags: ["avant"] }, 1, clock.now);
   const slow = pauseIn(web);
   const adding = zoe.send("/ajouter", { url: "lent.fr", title: "Lent", image: picture("un") });
   await slow.started;
@@ -769,7 +823,7 @@ test("pictures sent all at once cannot fill the memory", async () => {
   await people[1]?.join("Tom");
   const all = pauseIn(web);
   const large = () => picture("x".repeat(40_000));
-  const sending = Array.from({ length: 20 }, (_, i) => people[i % 2]?.send("/ajouter", { url: `${i}.fr`, title: "A", image: large() }));
+  const sending = Array.from({ length: 6 }, (_, i) => people[i % 2]?.send("/ajouter", { url: `${i}.fr`, title: "A", image: large() }));
   await all.started;
   await settle();
   const extra = await people[0]?.send("/ajouter", { url: "trop.fr", title: "A", image: large() });
@@ -779,7 +833,7 @@ test("pictures sent all at once cannot fill the memory", async () => {
   all.resume();
   for (const one of await Promise.all(sending)) assert.equal(one?.status, 303);
   assert.equal((await people[0]?.send("/ajouter", { url: "ensuite.fr", title: "A", image: large() }))?.status, 303);
-  for (let i = 11; i < 30; i++) await people[0]?.send("/ajouter", { url: `n${i}.fr`, title: "", image: large() });
+  for (let i = 4; i < 30; i++) await people[0]?.send("/ajouter", { url: `n${i}.fr`, title: "", image: large() });
   assert.match((await people[0]?.send("/ajouter", { url: "encore.fr", title: "A", image: large() }))?.body ?? "", /beaucoup d(&#39;|')images d(&#39;|')un coup/);
 });
 
@@ -788,10 +842,12 @@ test("a picture sent while its project is being removed is not kept online", asy
   const zoe = visitor();
   await zoe.join("Zoé");
   await zoe.send("/ajouter", { url: "a.fr", title: "A", image: picture("un") });
-  assert.equal((await zoe.send("/apercus/1/image")).status, 200);
+  await settle();
+  const [own = ""] = addressesOf(store);
+  assert.equal((await zoe.send(own)).headers.get("cache-control"), "public, max-age=31536000, immutable");
   const kept: Record<string, string | null> = {};
-  const current = `?v=${store.project(1)?.ownImageAt}`;
-  for (const version of ["", "?v=1", current]) kept[version] = (await zoe.send(`/apercus/1/image${version}`)).headers.get("cache-control");
+  const current = `?v=${store.project(1)?.shotAt}`;
+  for (const version of ["", "?v=1", current]) kept[version] = (await zoe.send(`/apercus/1${version}`)).headers.get("cache-control");
   const removed = pauseIn(web);
   const sending = zoe.send("/projet/1/modifier", { url: "a.fr", title: "A", image: picture("deux") });
   await removed.started;
@@ -807,7 +863,7 @@ test("a picture sent while its project is being removed is not kept online", asy
   assert.equal((await adding).location, "/connexion", "signing out also stops what is still being sent");
   assert.equal(store.projects().length, 0);
   for (const [version, cache] of [["", "no-cache"], ["?v=1", "no-cache"], [current, "public, max-age=31536000, immutable"]]) assert.equal(kept[version ?? ""], cache);
-  for (const path of ["/apercus/1", "/apercus/1/image"]) assert.equal((await zoe.send(path)).status, 404);
+  for (const path of ["/apercus/1", own]) assert.equal((await zoe.send(path)).status, 404);
 });
 
 test("a strange cookie does not break the page", async () => {
@@ -936,7 +992,7 @@ test("the newest preview wins, and one of another site is not kept", async () =>
   await settle();
   assert.deepEqual([store.project(1)?.shotAt, store.project(1)?.media, store.pendingShots().length], [null, [], 0]);
   assert.equal((await zoe.send("/apercus/1")).status, 404);
-  assert.equal((await zoe.send("/apercus/1/image")).body, "converti mienne", "the picture someone chose stays");
+  assert.equal((await zoe.send(addressesOf(store)[0] ?? "")).body, "converti mienne", "the picture someone chose stays");
   assert.equal(readdirSync(shotsDir).length, 1);
 });
 
@@ -946,14 +1002,14 @@ test("a picture that cannot be written is said, and the project is kept", async 
   await zoe.join("Zoé");
   await zoe.send("/ajouter", { url: "a.fr", title: "A", image: picture("un") });
   await settle();
-  const [own = ""] = readdirSync(shotsDir).filter((name) => readFileSync(join(shotsDir, name), "utf8") === "converti un");
-  unlinkSync(join(shotsDir, own));
-  mkdirSync(join(shotsDir, own, "occupe"), { recursive: true });
+  const before = store.project(1)?.ownImages;
+  renameSync(shotsDir, `${shotsDir}-ailleurs`);
   const reply = await zoe.send("/projet/1/modifier", { url: "a.fr", title: "Changé", image: picture("deux") });
+  renameSync(`${shotsDir}-ailleurs`, shotsDir);
   assert.equal(reply.location, "/?fait=sans-image#projet-1");
-  assert.match((await zoe.send("/?fait=sans-image")).body, /Ton projet est enregistré, mais pas ton image/);
-  assert.equal(store.project(1)?.title, "Changé");
-  assert.deepEqual(readdirSync(shotsDir).filter((name) => name.startsWith(".")), [], "no draft is left");
+  assert.match((await zoe.send("/?fait=sans-image")).body, /Ton projet est enregistré, mais pas tes images/);
+  assert.deepEqual([store.project(1)?.title, store.project(1)?.ownImages], ["Changé", before]);
+  assert.equal((await zoe.send(addressesOf(store)[0] ?? "")).body, "converti un");
 });
 
 test("a link that is too long is refused, not cut", async () => {
@@ -1021,7 +1077,7 @@ test("text typed by classmates is shown as text", async () => {
   await waiting.signIn(`${nasty}|${nasty}|<script>@exemple.fr`);
   assert.doesNotMatch((await waiting.send("/connexion")).body, /<script>/);
   await zoe.signIn(`${nasty}|${nasty}|${ADMIN}`);
-  await zoe.send("/ajouter", { url: "a.fr/?x=%22%3E<script>", title: nasty, description: nasty, madeWith: nasty, partners: nasty });
+  await zoe.send("/ajouter", { url: "a.fr/?x=%22%3E<script>", title: nasty, description: nasty, details: `${nasty}\n- ${nasty}`, madeWith: nasty, partners: nasty });
   await zoe.send("/projet/1/version", { name: nasty, changes: nasty });
   for (const path of ["/", "/personnes", "/projet/1/modifier", "/projet/1/version"]) assert.doesNotMatch((await zoe.send(path)).body, /<script>/, path);
 });

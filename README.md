@@ -27,7 +27,7 @@ a short description, and takes a picture of the site by itself. The site is in F
 - **Anyone can follow a project**, without an account, and gets a notification for each new version.
 - **Projects can be shared** between several authors.
 - **Your AI can do it for you.** Claude, ChatGPT, Cursor and others can connect, then add a project, update it or
-  announce a version.
+  announce a version. It also makes the pictures that show the project.
 - **Classmates see first names only.** Full names and e-mail addresses are for the admin.
 
 ## Run it on your computer

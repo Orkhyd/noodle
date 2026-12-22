@@ -40,11 +40,12 @@ Being a showcase for people outside the class was offered as a goal and not chos
 
 ## Capabilities and Constraints
 
-- **Publishing:** address, title, description, up to 5 tags, tool used, repository, co-authors, own picture. Only the first author and the admin choose the team and remove the project.
+- **Publishing:** address, title, description, details, up to 5 tags, tool used, repository, co-authors, up to 6 own pictures shown in a carousel. Only the first author and the admin choose the team and remove the project.
 - **Browsing:** search, filter by tag, preview of the selected project, marks for what is new since the previous visit.
 - **Theme:** light, dark, or the one of the device. The choice stays in the browser. The button is in the header on a computer, on « Ton compte » on a phone.
 - **Privacy:** the class sees first names only, with up to three letters of the family name when two people share one. Full names and e-mail addresses are for the admin. People choose the name shown.
 - **Same rules everywhere:** the form and the AI go through the same checks.
+- **Pictures by the AI:** it is told which screens to show, then takes them itself or has Noodle photograph pages.
 - **Pictures can be missing:** some sites, claude.ai among them, turn automated browsers away. A project must still look complete without one.
 - **Technical:** Node runs the TypeScript directly, with no build step and no framework in the browser. The content security policy forbids inline styles and scripts, and external assets.
 - **Undecided:** whether to add an invitation link, reactions to projects, and a way to delete one's own account.

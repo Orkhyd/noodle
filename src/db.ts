@@ -12,6 +12,7 @@ export type Project = {
   url: string;
   title: string;
   description: string;
+  details: string;
   madeWith: string;
   partners: string;
   codeUrl: string;
@@ -23,7 +24,7 @@ export type Project = {
   /** When the current preview was taken; null while there is none. */
   shotAt: number | null;
   shotPending: number;
-  ownImageAt: number | null;
+  ownImages: string[];
   media: MediaInfo[];
 };
 
@@ -36,7 +37,7 @@ export type Device = { endpoint: string; p256dh: string; auth: string };
 
 export type Connection = { id: number; memberId: number; clientId: string; name: string; redirect: string; turn: number; createdAt: number; renewedAt: number; usedAt: number };
 
-export type ProjectInput = Pick<Project, "url" | "title" | "description" | "madeWith" | "partners" | "codeUrl" | "tags">;
+export type ProjectInput = Pick<Project, "url" | "title" | "description" | "details" | "madeWith" | "partners" | "codeUrl" | "tags">;
 
 export type Store = ReturnType<typeof openStore>;
 
@@ -44,9 +45,9 @@ export const madeBy = ({ memberId, coauthors }: Pick<Project, "memberId" | "coau
   memberId === id || coauthors.some((coauthor) => coauthor.id === id);
 
 const SELECT = `
-  SELECT p.id, p.url, p.title, p.description, p.made_with AS madeWith, p.partners, p.code_url AS codeUrl,
+  SELECT p.id, p.url, p.title, p.description, p.details, p.made_with AS madeWith, p.partners, p.code_url AS codeUrl,
          p.member_id AS memberId, p.created_at AS createdAt,
-         p.shot_at AS shotAt, p.shot_pending AS shotPending, p.own_image_at AS ownImageAt, p.media, p.tags
+         p.shot_at AS shotAt, p.shot_pending AS shotPending, p.own_images AS ownImages, p.media, p.tags
   FROM projects p`;
 
 const MEMBERS = "SELECT id, name, name AS givenName, family_name AS familyName, full_name AS fullName, email, status, google_id AS googleId, created_at AS createdAt FROM members";
@@ -103,8 +104,9 @@ export function openStore(path: string) {
       shot_at INTEGER,
       shot_pending INTEGER NOT NULL DEFAULT 1,
       media TEXT NOT NULL DEFAULT '[]',
-      own_image_at INTEGER,
-      tags TEXT NOT NULL DEFAULT '[]'
+      own_images TEXT NOT NULL DEFAULT '[]',
+      tags TEXT NOT NULL DEFAULT '[]',
+      details TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS coauthors (
       project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -156,9 +158,11 @@ export function openStore(path: string) {
   `);
 
   const has = (table: string, column: string) => !!db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, column);
-  for (const [column = "", type] of [["media", "TEXT NOT NULL DEFAULT '[]'"], ["own_image_at", "INTEGER"], ["tags", "TEXT NOT NULL DEFAULT '[]'"]]) {
-    if (!has("projects", column)) db.exec(`ALTER TABLE projects ADD COLUMN ${column} ${type}`);
+  const oneOwnImage = has("projects", "own_image_at") && !has("projects", "own_images");
+  for (const [column, empty] of [["media", "[]"], ["own_images", "[]"], ["tags", "[]"], ["details", ""]]) {
+    if (!has("projects", column!)) db.exec(`ALTER TABLE projects ADD COLUMN ${column} TEXT NOT NULL DEFAULT '${empty}'`);
   }
+  if (oneOwnImage) db.exec(`UPDATE projects SET own_images = '["image"]' WHERE own_image_at IS NOT NULL`);
   if (!has("members", "family_name")) {
     db.exec(`
       ALTER TABLE members ADD COLUMN family_name TEXT NOT NULL DEFAULT '';
@@ -179,7 +183,7 @@ export function openStore(path: string) {
     const joined = db.prepare("SELECT project_id AS projectId, member_id AS id FROM coauthors WHERE joined = 1").all() as { projectId: number; id: number }[];
     const teams = Map.groupBy(joined, ({ projectId }) => projectId);
     const teamOf = (projectId: number) => (teams.get(projectId) ?? []).map(({ id }) => ({ id, name: names.get(id) }));
-    return rows.map((row) => ({ ...row, author: names.get(Number(row.memberId)), coauthors: teamOf(Number(row.id)), media: JSON.parse(String(row.media)), tags: JSON.parse(String(row.tags)) })) as unknown as Project[];
+    return rows.map((row) => ({ ...row, author: names.get(Number(row.memberId)), coauthors: teamOf(Number(row.id)), media: JSON.parse(String(row.media)), ownImages: JSON.parse(String(row.ownImages)), tags: JSON.parse(String(row.tags)) })) as unknown as Project[];
   }
 
   const readVersions = (where: string, ...values: number[]) =>
@@ -284,9 +288,9 @@ export function openStore(path: string) {
     project: (id: number) => read("WHERE p.id = ?", id)[0],
     countProjectsOf: (memberId: number) => (db.prepare("SELECT COUNT(*) AS count FROM projects WHERE member_id = ?").get(memberId) as { count: number }).count,
     projectByUrl: (url: string) => read("WHERE p.url = ?", url)[0],
-    picturesOf(id: number): Pick<Project, "shotAt" | "ownImageAt" | "media"> | undefined {
-      const row = db.prepare("SELECT shot_at AS shotAt, own_image_at AS ownImageAt, media FROM projects WHERE id = ?").get(id);
-      return row && ({ ...row, media: JSON.parse(String(row.media)) } as Pick<Project, "shotAt" | "ownImageAt" | "media">);
+    picturesOf(id: number): Pick<Project, "shotAt" | "ownImages" | "media"> | undefined {
+      const row = db.prepare("SELECT shot_at AS shotAt, own_images AS ownImages, media FROM projects WHERE id = ?").get(id);
+      return row && ({ ...row, media: JSON.parse(String(row.media)), ownImages: JSON.parse(String(row.ownImages)) } as Pick<Project, "shotAt" | "ownImages" | "media">);
     },
     pendingShots: () => read("WHERE p.shot_pending > 0"),
     abandonShots() {
@@ -296,20 +300,20 @@ export function openStore(path: string) {
     add(input: ProjectInput, memberId: number, now: number): number {
       const result = db
         .prepare(
-          `INSERT INTO projects (url, title, description, made_with, partners, code_url, tags, member_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO projects (url, title, description, details, made_with, partners, code_url, tags, member_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(input.url, input.title, input.description, input.madeWith, input.partners, input.codeUrl, JSON.stringify(input.tags), memberId, now);
+        .run(input.url, input.title, input.description, input.details, input.madeWith, input.partners, input.codeUrl, JSON.stringify(input.tags), memberId, now);
       return Number(result.lastInsertRowid);
     },
     update(id: number, input: ProjectInput) {
       db.prepare(
         `UPDATE projects SET shot_at = IIF(url = ?1, shot_at, NULL), media = IIF(url = ?1, media, '[]'),
-           url = ?1, title = ?2, description = ?3, made_with = ?4, partners = ?5, code_url = ?6, tags = ?7 WHERE id = ?8`,
-      ).run(input.url, input.title, input.description, input.madeWith, input.partners, input.codeUrl, JSON.stringify(input.tags), id);
+           url = ?1, title = ?2, description = ?3, made_with = ?4, partners = ?5, code_url = ?6, tags = ?7, details = ?8 WHERE id = ?9`,
+      ).run(input.url, input.title, input.description, input.madeWith, input.partners, input.codeUrl, JSON.stringify(input.tags), input.details, id);
     },
-    setOwnImage(id: number, at: number | null) {
-      db.prepare("UPDATE projects SET own_image_at = ? WHERE id = ?").run(at, id);
+    setOwnImages(id: number, names: string[]) {
+      db.prepare("UPDATE projects SET own_images = ? WHERE id = ?").run(JSON.stringify(names), id);
     },
     remove(id: number) {
       db.prepare("DELETE FROM projects WHERE id = ?").run(id);
