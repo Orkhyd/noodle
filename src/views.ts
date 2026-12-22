@@ -241,7 +241,6 @@ export function signInPage({ next, error }: { next: string; error?: string }): M
     ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
     <a class="google" href="/connexion/google?suite=${encodeURIComponent(next)}"><img src="/google.svg" alt="" width="20" height="20">Continuer avec Google</a>
     <p class="hint">La première fois, l'admin doit accepter ta demande.</p>
-    <p class="hint">Ton prénom s'affiche à côté de tes projets, avec le début de ton nom si quelqu'un d'autre a le même. Les personnes acceptées le voient aussi pour t'inviter sur un projet. Tu pourras le changer. Ton nom complet et ton adresse e-mail ne sont visibles que par l'admin.</p>
   </section>`;
 }
 
