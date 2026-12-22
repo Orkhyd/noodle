@@ -1,0 +1,3 @@
+# deploy.sh runs in sh, which refuses Windows line endings.
+* text=auto eol=lf
+*.png binary

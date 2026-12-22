@@ -1,0 +1,28 @@
+{
+  "name": "noodle",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --watch src/index.ts",
+    "start": "node --env-file-if-exists=.env src/index.ts",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit",
+    "verify": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@fontsource-variable/archivo": "^5.3.1",
+    "@hono/node-server": "^2.1.13",
+    "hono": "^5.0.4",
+    "playwright-core": "1.65.1",
+    "web-push": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/web-push": "^3.6.4",
+    "typescript": "^7.1.2"
+  }
+}

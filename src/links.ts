@@ -1,0 +1,59 @@
+import { isIP } from "node:net";
+import { isPublicIPv4 } from "./guard.ts";
+
+export type Kind = "site" | "artifact" | "code";
+
+export type ParsedLink = { ok: true; url: string } | { ok: false; error: string };
+
+const NOT_A_LINK = "Cette adresse ne ressemble pas à un lien. Exemple : https://mon-projet.vercel.app";
+const LOCAL_LINK =
+  "Cette adresse n'existe que sur ton ordinateur ou ton réseau. Mets ton projet en ligne, puis colle son adresse publique.";
+
+/** Turns what someone pasted into one canonical URL, so the same project can't be added twice. */
+export function parseLink(input: string): ParsedLink {
+  const text = input.trim();
+  if (!text) return { ok: false, error: "Colle l'adresse de ton projet." };
+  if (text.length > 2000) return { ok: false, error: "Cette adresse est trop longue." };
+
+  // "localhost:3000" would otherwise parse as a URL whose scheme is "localhost:".
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text);
+  if (!hasScheme && /^(javascript|data|mailto|file|blob|vbscript):/i.test(text)) return { ok: false, error: NOT_A_LINK };
+
+  let url: URL;
+  try {
+    url = new URL(hasScheme ? text : `https://${text}`);
+  } catch {
+    return { ok: false, error: NOT_A_LINK };
+  }
+
+  if (url.protocol === "file:") return { ok: false, error: LOCAL_LINK };
+  if (url.protocol !== "http:" && url.protocol !== "https:") return { ok: false, error: NOT_A_LINK };
+  if (url.username || url.password) {
+    return { ok: false, error: "Ce lien contient un identifiant ou un mot de passe. Retire-le avant de le partager." };
+  }
+
+  const host = url.hostname;
+  if (host === "localhost" || /\.(localhost|local|lan|home|internal)$/.test(host) || host.startsWith("[")) {
+    return { ok: false, error: LOCAL_LINK };
+  }
+  if (isIP(host) === 4 && !isPublicIPv4(host)) return { ok: false, error: LOCAL_LINK };
+  if (!host.includes(".")) return { ok: false, error: NOT_A_LINK };
+
+  for (const key of [...url.searchParams.keys()]) {
+    if (key.startsWith("utm_")) url.searchParams.delete(key);
+  }
+  return { ok: true, url: url.href.replace(/^(https?:\/\/[^/]+)\/$/, "$1") };
+}
+
+export function kindOf(link: string): Kind {
+  const { hostname, pathname } = new URL(link);
+  const host = hostname.replace(/^www\./, "");
+  if (host === "claude.site" || host.endsWith(".claude.site")) return "artifact";
+  if (host === "claude.ai" && /\/artifacts?\//.test(pathname)) return "artifact";
+  if (["github.com", "gitlab.com", "codeberg.org", "bitbucket.org"].includes(host)) return "code";
+  return "site";
+}
+
+export function domainOf(link: string): string {
+  return new URL(link).host.replace(/^www\./, "");
+}

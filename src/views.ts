@@ -1,0 +1,334 @@
+import { html, raw } from "hono/html";
+import { periodOf, shortDate, since } from "./dates.ts";
+import type { Member, Project, ProjectInput, Version, VersionInput } from "./db.ts";
+import { domainOf, kindOf, type Kind } from "./links.ts";
+
+type Markup = ReturnType<typeof html>;
+export type Session = Member & { admin: boolean };
+export type Site = { name: string; className: string };
+export type FieldErrors = Partial<Record<keyof ProjectInput, string>>;
+
+const KINDS: Record<Kind, { one: string; many: string }> = {
+  site: { one: "Site", many: "Sites" },
+  artifact: { one: "Artefact Claude", many: "Artefacts Claude" },
+  code: { one: "Dépôt de code", many: "Dépôts de code" },
+};
+
+const TOOLS = ["Claude Code", "Claude", "Cursor", "Lovable", "v0", "Bolt", "Replit", "Codex", "Windsurf", "GitHub Copilot"];
+
+/** "Version 2.0", or the name itself when it is not a number. */
+export const versionLabel = (name: string) => (/^\d/.test(name) ? `Version ${name}` : name);
+
+const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count > 1 ? many : one}`;
+
+export function layout(site: Site, session: Session | null, page: { title?: string; body: Markup }): Markup {
+  return html`<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="color-scheme" content="light dark">
+  <title>${page.title ? `${page.title} · ${site.name}` : site.name}</title>
+  <link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png?v=2">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/panel.js"></script>
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Aller au contenu</a>
+  <header class="top">
+    <a class="brand" href="/"><img src="/favicon.svg?v=2" alt="" width="34" height="34">${site.name}</a>
+    ${site.className ? html`<span class="class-name">${site.className}</span>` : ""}
+    <div class="top-actions">
+      ${
+        session
+          ? html`<form method="post" action="/quitter" class="who">
+              <span>${session.name}${session.admin ? " (admin)" : ""}</span>
+              <button class="link">Se déconnecter</button>
+            </form>`
+          : html`<a class="who" href="/rejoindre">Se connecter</a>`
+      }
+      <a class="button" href="/ajouter">Ajouter un projet</a>
+    </div>
+  </header>
+  <main id="main">${page.body}</main>
+</body>
+</html>`;
+}
+
+function shot(project: { id: number; title: string; shotAt: number | null; shotPending: number }): Markup {
+  return html`<div class="shot tint-${project.id % 5}" ${project.shotPending ? raw(`data-pending="${project.id}"`) : ""}>
+    <span class="cover" aria-hidden="true">${project.title}</span>
+    ${project.shotPending ? html`<span class="shot-note">Aperçu en cours…</span>` : ""}
+    ${project.shotAt ? html`<img src="/apercus/${project.id}?v=${project.shotAt}" alt="" loading="lazy" decoding="async">` : ""}
+  </div>`;
+}
+
+function versionLine(version: Version, now: number): Markup {
+  return html`<p><strong>${versionLabel(version.name)}</strong>, <time datetime="${new Date(version.createdAt).toISOString()}">${shortDate(version.createdAt, now)}</time></p>
+    <p class="changes">${version.changes}</p>`;
+}
+
+function card(project: Project, now: number, options: { sticker: string; versions: Version[]; canEdit: boolean }): Markup {
+  const [latest, ...older] = options.versions;
+  const kind = kindOf(project.url);
+  const words = [project.title, project.description, project.author, project.partners, project.madeWith, domainOf(project.url)];
+  return html`<li class="card" id="projet-${project.id}" data-kind="${kind}" data-words="${words.join(" ")}">
+    ${shot(project)}
+    ${options.sticker ? html`<span class="sticker">${options.sticker}</span>` : ""}
+    <h3><a class="visit" href="${project.url}" target="_blank" rel="noopener">${project.title}</a></h3>
+    <p class="domain">${domainOf(project.url)}</p>
+    ${project.description ? html`<p class="description">${project.description}</p>` : ""}
+    <p class="meta">
+      <a href="/?q=${encodeURIComponent(project.author)}" data-search="${project.author}">${project.author}</a>${
+        project.partners ? html` avec ${project.partners}` : ""
+      }, <time datetime="${new Date(project.createdAt).toISOString()}">${shortDate(project.createdAt, now)}</time>
+    </p>
+    ${
+      project.madeWith || project.codeUrl || options.canEdit
+        ? html`<p class="extras">
+            ${project.madeWith ? html`<a href="/?q=${encodeURIComponent(project.madeWith)}" data-search="${project.madeWith}">${project.madeWith}</a>` : ""}
+            ${project.codeUrl ? html`<a href="${project.codeUrl}" target="_blank" rel="noopener">Voir le code</a>` : ""}
+            ${
+              options.canEdit
+                ? html`<a href="/projet/${project.id}/version">Annoncer une version</a>
+                  <a href="/projet/${project.id}/modifier" aria-label="Modifier ${project.title}">Modifier</a>`
+                : ""
+            }
+          </p>`
+        : ""
+    }
+    ${
+      latest
+        ? html`<div class="versions">
+            ${versionLine(latest, now)}
+            ${older.length ? html`<details><summary>Versions précédentes</summary>${older.map((version) => versionLine(version, now))}</details>` : ""}
+          </div>`
+        : ""
+    }
+  </li>`;
+}
+
+export function gallery(options: {
+  projects: Project[];
+  /** Of all projects, newest first. */
+  versions: Version[];
+  pushKey: string;
+  session: Session | null;
+  now: number;
+  /** End of the visitor's previous visit; null the first time. */
+  lastVisit: number | null;
+  notice?: string;
+}): Markup {
+  const { projects, versions, pushKey, session, now, lastVisit, notice } = options;
+  if (projects.length === 0) {
+    return html`<section class="empty">
+      <h1>Aucun projet pour l'instant.</h1>
+      <p>Colle l'adresse d'un site, d'un artefact Claude ou d'un dépôt : il s'affichera ici avec un aperçu, et toute la classe pourra l'ouvrir.</p>
+      <a class="button" href="/ajouter">Ajouter le premier projet</a>
+    </section>`;
+  }
+
+  const versionsOf = Map.groupBy(versions, (version) => version.projectId);
+
+  // What happened since the previous visit, except what this person did.
+  const unseen = (project: Project, at: number | undefined) =>
+    lastVisit !== null && at !== undefined && at > lastVisit && project.memberId !== session?.id;
+  const isNew = (project: Project) => unseen(project, project.createdAt);
+  const isUpdated = (project: Project) => !isNew(project) && unseen(project, versionsOf.get(project.id)?.[0]?.createdAt);
+  const news = [
+    [projects.filter(isNew).length, "nouveau", "nouveaux"] as const,
+    [projects.filter(isUpdated).length, "mis à jour", "mis à jour"] as const,
+  ].filter(([count]) => count > 0);
+
+  const groups = new Map<string, Project[]>();
+  for (const project of projects) {
+    const period = periodOf(project.createdAt, now);
+    groups.set(period, [...(groups.get(period) ?? []), project]);
+  }
+
+  const counts = new Map<Kind, number>();
+  for (const project of projects) counts.set(kindOf(project.url), (counts.get(kindOf(project.url)) ?? 0) + 1);
+
+  return html`
+    ${notice ? html`<p class="notice" role="status">${notice}</p>` : ""}
+    <h1 class="tally">${plural(projects.length, "projet")}${
+      news.length > 0 && lastVisit !== null
+        ? html`, dont ${news.map(([count, one, many], index) => html`${index ? " et " : ""}<mark>${plural(count, one, many)}</mark>`)} ${since(lastVisit, now)}`
+        : ""
+    }</h1>
+
+    <div class="filters" hidden>
+      <input type="search" id="search" placeholder="Chercher un projet, un prénom, un outil" aria-label="Chercher un projet, un prénom, un outil" autocomplete="off">
+      ${
+        counts.size > 1
+          ? html`<div class="kinds" role="group" aria-label="Type de projet">
+              <button type="button" data-kind-filter="" aria-pressed="true">Tout</button>
+              ${(["site", "artifact", "code"] as const)
+                .filter((kind) => counts.has(kind))
+                .map((kind) => html`<button type="button" data-kind-filter="${kind}" aria-pressed="false">${KINDS[kind].many} <span>${counts.get(kind)}</span></button>`)}
+            </div>`
+          : ""
+      }
+    </div>
+    <p class="no-match" role="status" hidden>Aucun projet ne correspond. <button type="button" class="link" id="clear">Tout réafficher</button></p>
+
+    ${[...groups].map(
+      ([period, items]) => html`<section class="period">
+        <div class="period-label"><h2>${period}</h2><p>${plural(items.length, "projet")}</p></div>
+        <ul class="cards">
+          ${items.map((project) =>
+            card(project, now, {
+              versions: versionsOf.get(project.id) ?? [],
+              sticker: isNew(project) ? "Nouveau" : isUpdated(project) ? versionLabel(versionsOf.get(project.id)?.[0]?.name ?? "") : "",
+              canEdit: !!session && (session.admin || session.id === project.memberId),
+            }),
+          )}
+        </ul>
+      </section>`,
+    )}
+    <aside id="panel" aria-label="Projet sélectionné" data-push-key="${pushKey}"></aside>`;
+}
+
+export function joinPage(options: { name?: string; next: string; error?: string; className: string }): Markup {
+  return html`<section class="narrow">
+    <h1>Entre avec le code de la classe</h1>
+    <p>Regarder est libre. Le code sert à ajouter un projet et à modifier les tiens.</p>
+    <form method="post" action="/rejoindre" class="fields">
+      <input type="hidden" name="suite" value="${options.next}">
+      ${options.error ? html`<p class="error" role="alert">${options.error}</p>` : ""}
+      <label for="nom">Ton prénom</label>
+      <input id="nom" name="nom" value="${options.name ?? ""}" required maxlength="40" autocomplete="nickname" aria-describedby="nom-aide">
+      <p class="hint" id="nom-aide">Il s'affiche à côté de tes projets. Reprends le même la prochaine fois pour les retrouver.</p>
+      <label for="code">Code de la classe</label>
+      <input id="code" name="code" type="password" required maxlength="200" autocomplete="current-password">
+      <button class="button">Entrer</button>
+    </form>
+  </section>`;
+}
+
+type FieldOptions = { hint?: string; optional?: boolean; attributes?: string; textarea?: boolean };
+
+function field(name: string, label: string, value: string, error: string | undefined, options: FieldOptions): Markup {
+  const describedBy = [error ? `${name}-erreur` : "", options.hint ? `${name}-aide` : ""].filter(Boolean).join(" ");
+  const attributes = raw(
+    `id="${name}" name="${name}" ${options.attributes ?? ""} ${describedBy ? `aria-describedby="${describedBy}"` : ""} ${error ? 'aria-invalid="true"' : ""}`,
+  );
+  return html`<div class="field">
+      <label for="${name}">${label}${options.optional ? html` <span>facultatif</span>` : ""}</label>
+      ${options.textarea ? html`<textarea ${attributes}>${value}</textarea>` : html`<input ${attributes} value="${value}">`}
+      <p class="error" id="${name}-erreur" role="alert" ${error ? "" : "hidden"}>${error ?? ""}</p>
+      ${options.hint ? html`<p class="hint" id="${name}-aide">${options.hint}</p>` : ""}
+    </div>`;
+}
+
+export function projectForm(options: {
+  values: ProjectInput;
+  errors: FieldErrors;
+  /** Set when editing. */
+  project?: Project;
+}): Markup {
+  const { values, errors, project } = options;
+  const input = (name: keyof ProjectInput, label: string, config: FieldOptions) => field(name, label, values[name], errors[name], config);
+
+  const sample = project ?? { id: 0, title: values.title || "Ton projet", shotAt: null, shotPending: 0 };
+
+  return html`<section class="editor">
+    <div>
+      <h1>${project ? `Modifier ${project.title}` : "Ajouter un projet"}</h1>
+      <form method="post" class="fields" id="project-form" novalidate>
+        ${input("url", "Adresse du projet", {
+          attributes: `inputmode="url" autocomplete="off" spellcheck="false" maxlength="2000" required placeholder="https://mon-projet.vercel.app" ${project ? "" : "autofocus"}`,
+          hint: "Un site, un artefact Claude partagé, un dépôt. Le projet reste hébergé où il est.",
+        })}
+        ${input("title", "Titre", { attributes: 'maxlength="80" required autocomplete="off"' })}
+        ${input("description", "En une phrase", {
+          textarea: true,
+          optional: true,
+          attributes: 'maxlength="240" rows="3"',
+        })}
+        ${input("madeWith", "Fait avec", { optional: true, attributes: 'maxlength="40" list="outils" autocomplete="off"' })}
+        <datalist id="outils">${TOOLS.map((tool) => html`<option value="${tool}"></option>`)}</datalist>
+        ${input("partners", "Avec qui", {
+          optional: true,
+          attributes: 'maxlength="120" autocomplete="off"',
+          hint: "Les prénoms des autres, si vous étiez plusieurs.",
+        })}
+        ${input("codeUrl", "Lien vers le code", {
+          optional: true,
+          attributes: 'inputmode="url" maxlength="2000" autocomplete="off" spellcheck="false"',
+        })}
+        <button class="button">${project ? "Enregistrer" : "Ajouter le projet"}</button>
+      </form>
+      ${
+        project
+          ? html`<div class="danger">
+              <form method="post" action="/projet/${project.id}/apercu"><button class="link">Refaire l'aperçu</button></form>
+              <details>
+                <summary>Retirer le projet</summary>
+                <p>Le projet disparaît de cette page pour tout le monde. Le site lui-même n'est pas touché.</p>
+                <form method="post" action="/projet/${project.id}/retirer"><button class="button warn">Retirer ${project.title}</button></form>
+              </details>
+            </div>`
+          : ""
+      }
+    </div>
+    <aside class="preview" aria-label="Aperçu de la carte">
+      <div class="card" id="preview">
+        ${shot(sample)}
+        <h3>${sample.title}</h3>
+        <p class="domain">${values.url && !errors.url ? domainOf(values.url) : "mon-projet.vercel.app"}</p>
+        <p class="description">${values.description}</p>
+      </div>
+      <p class="hint" id="preview-status" role="status"></p>
+    </aside>
+  </section>`;
+}
+
+export function versionForm(options: {
+  project: Project;
+  versions: Version[];
+  followers: number;
+  values: VersionInput;
+  errors: Partial<Record<keyof VersionInput, string>>;
+  now: number;
+}): Markup {
+  const { project, versions, followers, values, errors, now } = options;
+  return html`<section class="narrow">
+    <h1>Nouvelle version de ${project.title}</h1>
+    <p>${
+      followers === 0
+        ? "Personne ne suit encore ce projet. La version sera quand même affichée dessus."
+        : `${followers === 1 ? "1 personne qui suit ce projet recevra" : `${followers} personnes qui suivent ce projet recevront`} une notification. Garde ça pour les grosses nouveautés.`
+    }</p>
+    <form method="post" class="fields" novalidate>
+      ${field("name", "Version", values.name, errors.name, {
+        attributes: 'maxlength="30" required autocomplete="off" placeholder="2.0" autofocus',
+        hint: "Un numéro ou un nom.",
+      })}
+      ${field("changes", "Ce qui change", values.changes, errors.changes, { textarea: true, attributes: 'maxlength="400" rows="4" required' })}
+      <button class="button">Annoncer la version</button>
+    </form>
+    ${
+      versions.length
+        ? html`<div class="danger">
+            <h2>Déjà annoncées</h2>
+            <ul>
+              ${versions.map(
+                (version) => html`<li><span>${versionLabel(version.name)}, ${shortDate(version.createdAt, now)}</span>
+                  <form method="post" action="/projet/${project.id}/version/${version.id}/retirer"><button class="link" aria-label="Retirer ${versionLabel(version.name)}">Retirer</button></form></li>`,
+              )}
+            </ul>
+          </div>`
+        : ""
+    }
+  </section>`;
+}
+
+export function messagePage(title: string, text: string): Markup {
+  return html`<section class="empty"><h1>${title}</h1><p>${text}</p><a class="button" href="/">Voir les projets</a></section>`;
+}

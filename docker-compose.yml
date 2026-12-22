@@ -1,0 +1,27 @@
+services:
+  noodle:
+    build: .
+    image: noodle:latest
+    container_name: noodle
+    restart: unless-stopped
+    ports:
+      # Only from tower itself: Newt, the Pangolin tunnel, runs there too.
+      - "127.0.0.1:4610:3000"
+    environment:
+      # The reverse proxy adds the visitor's address; wrong class codes are limited per address.
+      TRUST_PROXY: "1"
+    env_file: .env
+    volumes:
+      - /mnt/user/appdata/noodle:/data
+    # nobody:users, the owner of Unraid shares.
+    user: "99:100"
+    # Chromium opens links added by other people: give the container as little as possible.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1500m
+    pids_limit: 400
+    init: true
