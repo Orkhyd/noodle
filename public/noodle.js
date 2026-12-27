@@ -128,11 +128,11 @@ const behind = {
         const until = j === n - 1 ? stops[j].bottom + 60 : stops[j + 1].top + 24;
         base = mix(side(j), side(j + 1), ease((y - from) / (until - from)));
       }
-      return mix(EDGE + 2, base, ease((y - stops[0].top + 34) / 44));
+      return mix(EDGE + 2, base, ease((y - stops[0].top + 50) / 76));
     };
     return { at: { start, end: stops[n - 1].bottom + 40, top: mix(stops[i].top, next.top, u - i), bottom: mix(stops[i].bottom, next.bottom, u - i), first: weight(0, u), pull }, waves };
   },
-  curve: ({ at, waves }) => (y) => mix(waves(y), EDGE, ease((y - at.top + 40 + 40 * at.first) / 48) * ease((at.bottom + 40 - y) / 48) * at.pull),
+  curve: ({ at, waves }) => (y) => mix(waves(y), EDGE, ease((y - at.top + 70 + 100 * at.first) / 120) * ease((at.bottom + 70 - y) / 120) * at.pull),
   sweep: ({ start }, x) => [44, 313, 20, start - 59, x(start), start],
 };
 
