@@ -407,8 +407,9 @@ function wearTheme() {
 }
 
 addEventListener("pointermove", (event) => {
-  if (calm.matches || event.pointerType === "touch" || scrollY > hero.offsetHeight) return;
+  if (calm.matches || event.pointerType === "touch") return;
   const box = hero.getBoundingClientRect();
+  if (event.clientY > box.bottom) return;
   aimX = clamp(((event.clientX - box.left) / unit / stage.zoom - rest.x) / 500, -1, 1);
   aimY = clamp(((event.clientY - box.top) / unit / stage.zoom + rest.y) / 400, -1, 1);
   wake();
@@ -488,6 +489,6 @@ if (!calm.matches) {
       peek = { time: 0 };
       spark();
       wake();
-    }, 3700);
+    }, 3200);
   }
 }

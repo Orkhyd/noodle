@@ -9,11 +9,14 @@ const all = [...document.querySelectorAll(".cards .card")];
 const glow = Object.assign(document.createElement("div"), { className: "glow", hidden: true });
 const drawings = Object.fromEntries(
   ["large", "small"].map((kind) => {
-    const svg = document.querySelector(`.noodle.${kind}`);
-    svg?.addEventListener("animationend", () => svg.classList.add("drawn"));
-    return [kind, { svg, shape: noodle(kind), parts: Object.fromEntries(["line", "shine", "tip"].map((part) => [part, svg?.querySelectorAll(`[data-part="${part}"]`)])) }];
+    const svg = document.querySelector(`.thread.${kind}`);
+    return [kind, { svg, shape: noodle(kind), parts: Object.fromEntries(["line", "tip"].map((part) => [part, svg?.querySelectorAll(`[data-part="${part}"]`)])) }];
   }),
 );
+
+document.querySelector(".hero")?.addEventListener("animationend", ({ target }) => {
+  if (target.closest(".thread")) for (const svg of document.querySelectorAll(".noodle")) svg.classList.add("drawn");
+});
 
 let shown = [];
 let stops = [];
@@ -81,7 +84,7 @@ function moveRows() {
   const i = Math.max(0, Math.min(shown.length - 2, Math.floor(u)));
   const middle = (j) => ((stops[j].top + stops[j].bottom) / 2) * scale + downOf(j) - origin;
   const next = shown[i + 1] ? middle(i + 1) : middle(i) + 85;
-  glow.style.height = `${(heights[i] + ((heights[i + 1] ?? heights[i]) - heights[i]) * (u - i)).toFixed(2)}px`;
+  if (heights[i] !== (heights[i + 1] ?? heights[i]) || !glow.style.height || u === i) glow.style.height = `${(heights[i] + ((heights[i + 1] ?? heights[i]) - heights[i]) * (u - i)).toFixed(2)}px`;
   glow.style.setProperty("--down", `${(middle(i) + (next - middle(i)) * (u - i)).toFixed(2)}px`);
 }
 
@@ -130,7 +133,7 @@ export function goTo(card, moving = true) {
     u = index;
     return pose();
   }
-  trip = { from: u, to: index, start: performance.now(), time: narrow.matches ? 480 : Math.min(730, 460 + 45 * Math.abs(index - u)) };
+  trip = { from: u, to: index, start: performance.now(), time: narrow.matches ? 420 : Math.min(560, 400 + 30 * Math.abs(index - u)) };
   advance();
 }
 

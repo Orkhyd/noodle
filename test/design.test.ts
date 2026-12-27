@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { chromium } from "playwright-core";
 import type { Project, ProjectInput } from "../src/db.ts";
+import { noodle } from "../public/noodle.js";
 import { gallery, layout, projectForm } from "../src/views.ts";
 
 const site = { name: "Noodle", className: "", url: "http://localhost" };
@@ -14,6 +15,17 @@ const projects: Project[] = ["Atlas", "Studio", "Piano", "Jardin"].map((title, i
   tags: [i === 2 ? "musique" : "outil"], description: "Un projet de la classe.",
   details: i ? "- Exemple de fonctionnalité\n".repeat(12) : "",
 }));
+
+test("the stylesheet draws each piece of the noodle when the one before it ends", () => {
+  const css = readFileSync("public/style.css", "utf8");
+  for (const kind of ["large", "small"] as const) {
+    const { pieces, tail, thread } = noodle(kind);
+    for (const { name, delay, time } of [...pieces, tail, thread]) {
+      const line = `.noodle.${kind}:not(.drawn) .${name} { animation-delay: ${delay.toFixed(3)}s; animation-duration: ${time.toFixed(3)}s;`;
+      assert.ok(css.includes(line), line);
+    }
+  }
+});
 
 test("gallery and project editor", async (t) => {
   const executablePath = process.env.CHROMIUM_PATH ?? ["/usr/bin/chromium"].find(existsSync);
@@ -189,7 +201,24 @@ test("gallery and project editor", async (t) => {
     await search.fill("zzz");
     await page.waitForTimeout(100);
     assert.equal(await page.locator(".glow").isVisible(), false);
-    assert.equal(await page.locator(".noodle.large").isVisible(), true);
+    assert.equal(await page.locator(".noodle.word.large").isVisible(), true);
+  });
+
+  await t.test("a whole row picks its project, and its focus ring goes round the row", async () => {
+    await go("/");
+    for (const id of [2, 4]) {
+      await page.locator(`#projet-${id} .shot`).click();
+      assert.equal(await current.count(), 1);
+      assert.equal(await page.locator(`#projet-${id} .visit[aria-current="true"]`).count(), 1);
+    }
+    await search.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    const ring = await page.locator(".card:has(.visit:focus)").evaluate((card) => {
+      const { width, height, outlineStyle } = getComputedStyle(card, "::after");
+      return { outlineStyle, wide: Number.parseFloat(width) / card.clientWidth, high: Number.parseFloat(height) / card.clientHeight };
+    });
+    assert.equal(ring.outlineStyle, "solid");
+    assert.ok(ring.wide > 0.6 && ring.high > 0.9, JSON.stringify(ring));
   });
 
   await t.test("the bowl appears once drawn, and its flat drawing replaces it without 3D", async () => {

@@ -174,6 +174,9 @@ function start() {
       select(card, true);
       if (event.detail === 0) stage.querySelector("h2").focus({ preventScroll: true });
     });
+    card.addEventListener("click", (event) => {
+      if (!narrow.matches && !event.target.closest("a, button")) select(card, true);
+    });
     card.addEventListener("focusin", (event) => {
       if (narrow.matches && event.target.matches(":focus-visible")) activate(card);
     });

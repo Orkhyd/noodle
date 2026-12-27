@@ -136,9 +136,9 @@ brand.addEventListener("click", async (event) => {
 
 play();
 
-const later = window.requestIdleCallback ?? setTimeout;
 function serve() {
-  later(() => import("/ramen.js").catch(() => document.querySelector(".hero")?.classList.add("flat")));
+  const drawing = calm.matches ? 0 : 2000 - performance.now();
+  setTimeout(() => import("/ramen.js").catch(() => document.querySelector(".hero")?.classList.add("flat")), Math.max(0, drawing));
 }
 if (document.querySelector(".hero")) {
   if (document.readyState === "complete") serve();

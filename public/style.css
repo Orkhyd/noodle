@@ -12,7 +12,6 @@
   font-weight: 900;
   font-display: swap;
 }
-@property --t { syntax: "<number>"; inherits: true; initial-value: 99999; }
 
 :root {
   color-scheme: light dark;
@@ -199,8 +198,7 @@ html:has(.hero) { overflow-x: clip; background: var(--bg); }
 .hero { position: relative; height: calc(480 * var(--u)); }
 .hero h1 { position: absolute; left: calc(140 * var(--u)); top: calc(328 * var(--u)); z-index: 2; font: 900 calc(68 * var(--u)) / 1 "Cooper Star", "Cooper Black", serif; letter-spacing: -0.02em; white-space: nowrap; }
 .noodle { position: absolute; left: 0; top: 0; z-index: 1; width: 100%; overflow: visible; pointer-events: none; }
-.noodle path { fill: none; stroke-linejoin: round; stroke-dasharray: calc(var(--t) * 1px) 99999px; }
-.noodle.drawn path { stroke-dasharray: none; }
+.noodle path { fill: none; stroke-linejoin: round; }
 .noodle .round { stroke-linecap: round; }
 .noodle .dough { stroke: #fff; stroke-width: 37.7; }
 .noodle .ground-line { stroke: light-dark(#ecd3a4, #0b0906); stroke-width: 36; }
@@ -261,9 +259,30 @@ html:has(.hero) { overflow-x: clip; background: var(--bg); }
   .masthead .menu .sign-in { padding-inline: 2px; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .noodle:not(.drawn) { animation: draw 2.6s cubic-bezier(0.5, 0.05, 0.35, 1) backwards; }
-  @keyframes draw { from { --t: 980; } to { --t: var(--drawn, 8600); } }
-  .noodle.small { --drawn: 3300; }
+  .noodle:not(.drawn) [pathLength] { stroke-dasharray: 1 1.2; animation: lay linear backwards; }
+  @keyframes lay { from { stroke-dashoffset: var(--hidden, 1.05); } }
+  .noodle.large:not(.drawn) .p0 { animation-delay: 0.000s; animation-duration: 0.088s; --hidden: 0.309; }
+  .noodle.large:not(.drawn) .p1 { animation-delay: 0.088s; animation-duration: 0.090s; }
+  .noodle.large:not(.drawn) .p2 { animation-delay: 0.178s; animation-duration: 0.082s; }
+  .noodle.large:not(.drawn) .p3 { animation-delay: 0.260s; animation-duration: 0.039s; }
+  .noodle.large:not(.drawn) .p4 { animation-delay: 0.300s; animation-duration: 0.085s; }
+  .noodle.large:not(.drawn) .p5 { animation-delay: 0.385s; animation-duration: 0.061s; }
+  .noodle.large:not(.drawn) .p6 { animation-delay: 0.446s; animation-duration: 0.073s; }
+  .noodle.large:not(.drawn) .p7 { animation-delay: 0.519s; animation-duration: 0.192s; }
+  .noodle.large:not(.drawn) .p8 { animation-delay: 0.711s; animation-duration: 0.125s; }
+  .noodle.large:not(.drawn) .p9 { animation-delay: 0.836s; animation-duration: 0.620s; }
+  .noodle.large:not(.drawn) .p10 { animation-delay: 1.456s; animation-duration: 0.444s; }
+  .noodle.small:not(.drawn) .p0 { animation-delay: 0.000s; animation-duration: 0.096s; --hidden: 0.142; }
+  .noodle.small:not(.drawn) .p1 { animation-delay: 0.096s; animation-duration: 0.098s; }
+  .noodle.small:not(.drawn) .p2 { animation-delay: 0.194s; animation-duration: 0.090s; }
+  .noodle.small:not(.drawn) .p3 { animation-delay: 0.285s; animation-duration: 0.043s; }
+  .noodle.small:not(.drawn) .p4 { animation-delay: 0.328s; animation-duration: 0.094s; }
+  .noodle.small:not(.drawn) .p5 { animation-delay: 0.421s; animation-duration: 0.067s; }
+  .noodle.small:not(.drawn) .p6 { animation-delay: 0.488s; animation-duration: 0.081s; }
+  .noodle.small:not(.drawn) .p7 { animation-delay: 0.569s; animation-duration: 0.214s; }
+  .noodle.small:not(.drawn) .p8 { animation-delay: 0.783s; animation-duration: 0.140s; }
+  .noodle.small:not(.drawn) .p9 { animation-delay: 0.923s; animation-duration: 0.505s; }
+  .noodle.small:not(.drawn) .p10 { animation-delay: 1.428s; animation-duration: 0.472s; }
   .sparks path { stroke-dasharray: 40; stroke-dashoffset: 40; }
   .sparks.pop path { animation: spark 0.6s ease-out; }
   @keyframes spark { 0% { stroke-dashoffset: 40; } 35%, 65% { stroke-dashoffset: 0; } 100% { stroke-dashoffset: -40; } }
@@ -450,7 +469,8 @@ body:has(.cards) .foot { margin: 40px calc(72 * var(--u)) 0; }
   .cards .meta { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .cards .visit { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
   .card:hover .visit { text-decoration: underline; text-underline-offset: 3px; }
-  .cards .card .visit:focus-visible::before { inset: 0 0 0 calc(130 * var(--u)); }
+  .cards .visit::before { display: none; }
+  .cards .card:has(.visit:focus-visible)::after { content: ""; position: absolute; inset: 0 0 0 calc(130 * var(--u)); border-radius: 16px; outline: 3px solid var(--ink); outline-offset: -3px; pointer-events: none; }
   .cards .meta { grid-area: 2 / 2; align-self: start; }
   .cards .sticker { grid-area: 1 / 3 / 3; }
   .card > .extras { display: none; }
