@@ -186,7 +186,10 @@ test("gallery and project editor", async (t) => {
       const [svg, box] = [strand.ownerSVGElement!.getBoundingClientRect(), shot.getBoundingClientRect()];
       const scale = svg.width / 1440;
       const y = (box.top + box.height / 2 - svg.top) / scale;
-      const dots = [...(strand.getAttribute("d") ?? "").matchAll(/L([\d.-]+) ([\d.-]+)/g)].map(([, x, at]) => [Number(x), Number(at)] as const);
+      const dots = Array.from({ length: Math.ceil(strand.getTotalLength() / 4) }, (_, i) => {
+        const { x, y } = strand.getPointAtLength(i * 4);
+        return [x, y] as const;
+      });
       const beside = dots.reduce((best, dot) => (Math.abs(dot[1] - y) < Math.abs(best[1] - y) ? dot : best), dots[0]!);
       return Math.abs(beside[1] - y) > 8 ? Infinity : box.left - (beside[0] * scale + svg.left);
     });

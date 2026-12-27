@@ -124,7 +124,7 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   ${home ? html`<script type="module" src="/pour.js"></script>
   ${["gl", "strand", "noodle", "wordmark", "tint", "carousel", "follow", "keys", "shuffle"].map((name) => html`<link rel="modulepreload" href="/${name}.js">`)}
   <script type="module" src="/hero.js?v=8"></script>` : ""}
-  <script type="module" src="/panel.js?v=10"></script>
+  <script type="module" src="/panel.js?v=11"></script>
   <script type="module" src="/app.js?v=6"></script>
   <script type="module" src="/theme.js"></script>
 </head>

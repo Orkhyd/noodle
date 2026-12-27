@@ -40,9 +40,11 @@ function start() {
     if (explicit || (card && card !== cards[0]) || location.hash.startsWith("#projet-")) {
       const hash = card ? `#${card.id}` : "";
       clearTimeout(naming);
-      naming = setTimeout(() => {
+      const rename = () => {
         if (hash !== location.hash) history.replaceState(null, "", location.pathname + location.search + hash);
-      }, hurried ? 200 : 0);
+      };
+      if (hurried) naming = setTimeout(rename, 200);
+      else rename();
     }
     if (selected === card) return;
     release();
