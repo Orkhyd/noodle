@@ -9,7 +9,10 @@ const narrow = matchMedia("(max-width: 900px)");
 
 // --- Colours of a picture --------------------------------------------------------------------------
 
-const linear = (v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+const linear = (byte) => {
+  const v = byte / 255;
+  return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+};
 function hueOf(r, g, b) {
   [r, g, b] = [linear(r), linear(g), linear(b)];
   const l = Math.cbrt(0.4122 * r + 0.5363 * g + 0.0515 * b);
@@ -51,6 +54,7 @@ function start() {
   const about = make("div", "about");
   const canvas = make("canvas", "", { ariaHidden: "true" });
   stage.append(canvas);
+  panel.tabIndex = -1;
   panel.append(stage, about);
   const pen = Object.assign(document.createElement("canvas"), { width: 48, height: 48 }).getContext("2d", { willReadFrequently: true });
 
@@ -58,33 +62,46 @@ function start() {
   const target = [[0.9, 0.9, 0.92], [0.8, 0.8, 0.84], [0.85, 0.85, 0.88]];
   let colours = null;
 
-  /** `first` is the choice made for the visitor when the page opens or the list changes. */
-  function select(card, { first = false } = {}) {
-    if (!card) {
-      panel.hidden = true;
-      selected = null;
-      return;
+  const visible = () => cards.filter((card) => !card.hidden);
+  const defaultCard = () => narrow.matches ? null : visible()[0] ?? null;
+  const linkedCard = () => cards.find((card) => !card.hidden && card.id === location.hash.slice(1));
+
+  function select(card, explicit = false) {
+    if (explicit || (card && card !== cards[0]) || location.hash.startsWith("#projet-")) {
+      const hash = card ? `#${card.id}` : "";
+      if (hash !== location.hash) history.replaceState(null, "", location.pathname + location.search + hash);
     }
-    panel.hidden = false;
-    if (selected !== card) {
-      panel.scrollTop = 0;
-      selected?.classList.remove("selected");
-      selected?.querySelector(".visit").removeAttribute("aria-current");
-      card.classList.add("selected");
-      card.querySelector(".visit").setAttribute("aria-current", "true");
-      if (!first) history.replaceState(null, "", `${location.pathname}${location.search}#${card.id}`);
+    const changed = selected !== card;
+    if (changed && selected) {
+      selected.classList.remove("selected");
+      const previous = selected.querySelector(".visit");
+      previous.removeAttribute("aria-current");
+      previous.ariaExpanded = "false";
     }
     selected = card;
-    // On a small screen, the preview opens under its line of the list.
+    panel.hidden = !card;
+    if (!card) {
+      stage.querySelector(".screen")?.remove();
+      about.replaceChildren();
+      return;
+    }
     const home = narrow.matches ? card : document.body;
     if (panel.parentElement !== home) home.append(panel);
-    show(card, !first && !calm.matches);
+    if (changed) {
+      card.classList.add("selected");
+      const button = card.querySelector(".visit");
+      button.setAttribute("aria-current", "true");
+      button.ariaExpanded = "true";
+      panel.ariaLabel = `Aperçu de ${button.textContent}`;
+      panel.scrollTop = 0;
+      show(card, explicit && !calm.matches);
+    }
   }
 
-  function show(card, animate) {
+  function show(card, animate, pictureOnly = false) {
     const link = card.querySelector(".visit");
     const image = card.querySelector(".shot img");
-    const site = { href: link.href, target: "_blank", rel: "noopener" };
+    const site = { href: link.dataset.href, target: "_blank", rel: "noopener" };
 
     const media = JSON.parse(card.dataset.media);
     const own = "own" in card.dataset;
@@ -109,10 +126,12 @@ function start() {
     else screen.append(make("p", "address", { textContent: card.querySelector(".domain").textContent }), scroller);
     stage.querySelector(".screen")?.remove();
     stage.append(screen);
+    if (pictureOnly) return;
 
     const words = make("div", "words");
-    const title = make("h2", "", { textContent: link.textContent });
-    words.append(title, ...[".description", ".meta", ".tags"].map((part) => card.querySelector(part)?.cloneNode(true)).filter(Boolean));
+    const title = make("h2", "", { textContent: link.textContent, tabIndex: -1 });
+    const copy = (part) => card.querySelector(`:scope > .${part}`)?.cloneNode(true);
+    words.append(title, ...["description", "meta", "tags"].map(copy).filter(Boolean));
     const actions = make("div", "actions");
     const buttons = make("p", "buttons");
     const links = make("p", "links");
@@ -128,9 +147,7 @@ function start() {
     for (const extra of card.querySelectorAll(".extras a:not(.code)")) links.append(extra.cloneNode(true));
     const side = make("div", "side");
     side.append(actions, note);
-    const versions = card.querySelector(".versions")?.cloneNode(true);
-    const details = card.querySelector(".details")?.cloneNode(true);
-    about.replaceChildren(...[words, versions, side, details].filter(Boolean));
+    about.replaceChildren(...[words, side, copy("versions"), copy("details")].filter(Boolean));
 
     if (animate) {
       screen.animate([{ opacity: 0, transform: "translateY(14px)" }, { opacity: 1, transform: "none" }], { duration: 320, easing: "cubic-bezier(.2,.7,.2,1)" });
@@ -139,40 +156,61 @@ function start() {
   }
 
   // --- Choosing ---
-  const visible = () => cards.filter((card) => !card.hidden);
   for (const card of cards) {
-    card.addEventListener("click", (event) => {
-      if (event.target.closest("#panel, .meta a, .extras a")) return;
-      // Ctrl-click, middle click and the Enter key still open the site directly.
-      if (event.ctrlKey || event.metaKey || event.shiftKey || event.detail === 0) return;
-      event.preventDefault();
-      if (narrow.matches && selected === card) panel.hidden = !panel.hidden;
-      else select(card);
+    const link = card.querySelector(".visit");
+    const button = make("button", "visit", {
+      type: "button", textContent: link.textContent, ariaLabel: `Aperçu de ${link.textContent}`, ariaExpanded: "false",
     });
-    card.querySelector(".visit").addEventListener("focus", (event) => {
-      if (event.target.matches(":focus-visible") && !narrow.matches) select(card);
+    button.setAttribute("aria-controls", panel.id);
+    button.dataset.href = link.href;
+    link.replaceWith(button);
+    button.addEventListener("auxclick", (event) => {
+      if (event.button === 1) window.open(link.href, "_blank", "noopener");
+    });
+    button.addEventListener("click", (event) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey) return window.open(link.href, "_blank", "noopener");
+      if (narrow.matches && selected === card) {
+        select(null, true);
+        button.focus({ preventScroll: true });
+        return;
+      }
+      select(card, true);
+      if (narrow.matches) card.scrollIntoView({ block: "start" });
+      if (event.detail === 0) {
+        panel.scrollTop = 0;
+        (narrow.matches ? panel : about.querySelector("h2")).focus({ preventScroll: true });
+      }
     });
     // The preview may arrive after the page.
-    new MutationObserver(() => selected === card && show(card, false)).observe(card.querySelector(".shot"), { childList: true });
+    new MutationObserver(() => selected === card && show(card, false, true)).observe(card.querySelector(".shot"), { childList: true });
   }
   addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key === "Escape" && selected && event.target.closest("#panel, .visit")) {
+      const button = selected.querySelector(".visit");
+      if (narrow.matches) select(null, true);
+      button.focus();
+      return;
+    }
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (!step || event.target.closest("textarea, .scroller")) return;
+    if (!step || !event.target.matches("body, #search, .visit")) return;
     const list = visible();
-    const from = event.target.closest("input") ? -1 : list.indexOf(selected);
+    const from = event.target.matches("#search") ? -1 : list.indexOf(event.target.closest(".card") ?? selected);
     const next = list[Math.max(0, Math.min(list.length - 1, from + step))];
-    if (!next || (event.target.closest("input") && step < 0)) return;
+    if (!next || (from < 0 && step < 0)) return;
     event.preventDefault();
+    select(next, true);
     next.querySelector(".visit").focus({ focusVisible: true, preventScroll: true });
-    next.scrollIntoView({ block: "nearest" });
-    select(next);
+    next.scrollIntoView({ block: narrow.matches ? "start" : "nearest" });
   });
   document.addEventListener("filtered", () => {
-    if (!selected || selected.hidden) select(visible()[0], { first: true });
-    else panel.hidden = false;
+    if (!selected || selected.hidden) select(defaultCard());
   });
-  narrow.addEventListener("change", () => select(selected ?? visible()[0], { first: true }));
-  select(document.getElementById(location.hash.slice(1))?.closest(".card") ?? cards[0], { first: true });
+  narrow.addEventListener("change", () => select(linkedCard() ?? defaultCard()));
+  addEventListener("hashchange", () => {
+    if (!location.hash || location.hash.startsWith("#projet-")) select(linkedCard() ?? defaultCard());
+  });
+  select(linkedCard() ?? defaultCard());
 
   // --- Backdrop ---
   const scene = fullscreen(
@@ -198,7 +236,7 @@ void main() {
   let drawn = "";
   function frame(now) {
     requestAnimationFrame(frame);
-    if (panel.hidden || now - last < 31) return;
+    if (panel.hidden || now - last < 31 || document.querySelector("dialog[open]")) return;
     last = now;
     colours = colours && !calm.matches ? colours.map((rgb, i) => rgb.map((v, k) => v + (target[i][k] - v) * 0.12)) : target.map((rgb) => [...rgb]);
     const { width, height } = stage.getBoundingClientRect();
@@ -210,7 +248,9 @@ void main() {
     scene.gl.uniform2f(scene.at("size"), width, height);
     scene.gl.uniform1f(scene.at("density"), density);
     scene.gl.uniform1f(scene.at("time"), calm.matches ? 20 : (Date.now() / 1000) % 3600);
-    ["a", "b", "c"].forEach((name, i) => scene.gl.uniform3f(scene.at(name), ...colours[i]));
+    ["a", "b", "c"].forEach((name, i) => {
+      scene.gl.uniform3f(scene.at(name), ...colours[i]);
+    });
     scene.draw();
   }
   requestAnimationFrame(frame);

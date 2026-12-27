@@ -3,32 +3,6 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
-const brand = $(".brand");
-const TAPS = 5;
-const PAUSE = 450;
-let taps = 0;
-let reload;
-brand.addEventListener("click", async (event) => {
-  if (location.pathname !== "/" || location.search || event.ctrlKey || event.metaKey || event.shiftKey) return;
-  event.preventDefault();
-  if (taps === TAPS) return $(".soup")?.click();
-  const count = ++taps;
-  clearTimeout(reload);
-  if (count < TAPS) reload = setTimeout(() => location.assign("/"), PAUSE);
-  try {
-    const { poke } = await import("/soup.js");
-    await poke(brand, count / TAPS);
-    if (count === TAPS) taps = 0;
-  } catch {
-    location.assign("/");
-  }
-});
-
-const wide = matchMedia("(min-width: 900.02px)");
-const unfold = () => wide.matches && $(".cards") && import("/hero.js");
-unfold();
-wide.addEventListener("change", unfold);
-
 // --- Search and filters ---------------------------------------------------------------------------
 
 const search = $("#search");
@@ -37,9 +11,37 @@ if (search) {
   const cards = $$(".cards .card").map((node) => ({ node, words: fold(node.dataset.words), tags: JSON.parse(node.dataset.tags) }));
   const authors = new Set($$(".cards .meta [data-search]").map((link) => fold(link.dataset.search)));
   const buttons = $$("[data-tag-filter]");
-  let tag = "";
+  const filters = $(".filters");
+  const toggle = $(".filter-toggle");
+  const active = $(".active-tag");
+  const periods = $$(".period");
+  const params = new URLSearchParams(location.search);
+  let tag = buttons.find((button) => button.dataset.tagFilter === params.get("tag"))?.dataset.tagFilter ?? "";
+  search.value = params.get("q") ?? "";
 
-  const apply = () => {
+  new ResizeObserver(() => {
+    document.documentElement.style.setProperty("--filter-height", `${filters.offsetHeight}px`);
+    search.placeholder = search.clientWidth < 215 ? "Rechercher" : "Projet, prénom ou outil";
+  }).observe(filters);
+
+  function closeTags(focus = false) {
+    if (toggle?.ariaExpanded !== "true") return;
+    toggle.ariaExpanded = "false";
+    if (focus) toggle.focus({ preventScroll: true });
+  }
+  toggle?.addEventListener("click", () => {
+    toggle.ariaExpanded = String(toggle.ariaExpanded !== "true");
+  });
+  for (const type of ["click", "focusin"]) {
+    document.addEventListener(type, (event) => {
+      if (!event.target.closest(".filter-toggle, .tag-filters")) closeTags();
+    });
+  }
+  filters.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeTags(true);
+  });
+
+  function apply() {
     const typed = fold(search.value).trim();
     const wanted = authors.has(typed) ? [typed] : typed.split(/\s+/).filter(Boolean);
     let shown = 0;
@@ -48,26 +50,32 @@ if (search) {
       node.hidden = !visible;
       if (visible) shown++;
     }
-    for (const section of $$(".period")) section.hidden = !$(".card:not([hidden])", section);
-    for (const button of buttons) {
-      const chosen = button.dataset.tagFilter === tag;
-      button.setAttribute("aria-pressed", String(chosen));
-      button.hidden = "rare" in button.dataset && !chosen;
-      if (chosen) button.parentElement.scrollLeft = button.offsetLeft - 60;
+    const count = (n) => n + (n > 1 ? " projets" : " projet");
+    const filtered = !!(typed || tag);
+    $(".total").hidden = filtered;
+    $(".results").textContent = filtered ? `${count(shown)} sur ${cards.length}` : "";
+    const news = $(".news");
+    if (news) news.hidden = filtered;
+    for (const section of periods) {
+      const n = $$(".card:not([hidden])", section).length;
+      section.hidden = !n;
+      $(".period-label p", section).textContent = count(n);
+    }
+    for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.tagFilter === tag));
+    if (active) {
+      active.hidden = !tag;
+      active.textContent = tag;
+      active.ariaLabel = `Retirer le filtre ${tag}`;
     }
     $(".no-match").hidden = shown > 0;
-    document.dispatchEvent(new Event("filtered"));
 
-    // Keep the address shareable, and drop the one-time notice from it.
     const query = new URLSearchParams();
-    if (search.value.trim()) query.set("q", search.value.trim());
+    if (typed) query.set("q", search.value.trim());
     if (tag) query.set("tag", tag);
     history.replaceState(null, "", `${location.pathname}${query.size ? `?${query}` : ""}${location.hash}`);
-  };
+    document.dispatchEvent(new Event("filtered"));
+  }
 
-  const params = new URLSearchParams(location.search);
-  search.value = params.get("q") ?? "";
-  if (buttons.some((button) => button.dataset.tagFilter === params.get("tag"))) tag = params.get("tag");
   $(".filters").hidden = false;
   apply();
 
@@ -75,28 +83,25 @@ if (search) {
   for (const button of buttons) {
     button.addEventListener("click", () => {
       tag = button.dataset.tagFilter;
+      closeTags(true);
       apply();
     });
   }
+  active?.addEventListener("click", () => {
+    tag = "";
+    apply();
+    toggle.focus();
+  });
   document.addEventListener("click", (event) => {
-    const link = event.target.closest("[data-tag]");
+    const link = event.target.closest("[data-tag], [data-search]");
     if (!link || event.ctrlKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
-    search.value = "";
-    tag = link.dataset.tag;
+    search.value = link.dataset.search ?? "";
+    tag = link.dataset.tag ?? "";
     apply();
-    $(".top").scrollIntoView();
+    if (!event.detail) search.focus({ preventScroll: true });
+    scrollTo(0, 0);
   });
-  for (const link of $$("[data-search]")) {
-    link.addEventListener("click", (event) => {
-      if (event.ctrlKey || event.metaKey || event.shiftKey) return;
-      event.preventDefault();
-      search.value = link.dataset.search;
-      tag = "";
-      apply();
-      $(".top").scrollIntoView();
-    });
-  }
   $("#clear").addEventListener("click", () => {
     search.value = "";
     tag = "";
@@ -154,6 +159,11 @@ if (form) {
   const strip = $("#pictures");
   const max = Number(strip.dataset.max);
   const pictures = $$("li", strip).map((tile) => ({ name: $("input", tile).value, src: $("img", tile).src }));
+  const invalid = $('[aria-invalid="true"]', form);
+  if (invalid) {
+    invalid.focus();
+    invalid.scrollIntoView({ block: "center" });
+  }
 
   const render = () => {
     const name = title.value.trim() || "Ton projet";
@@ -178,7 +188,7 @@ if (form) {
     const note = $("#codeUrl-etat");
     const value = codeUrl.value.trim();
     showError("", codeUrl);
-    note.textContent = value ? "On vérifie que les autres peuvent l'ouvrir…" : "";
+    note.textContent = value ? "Vérification du dépôt…" : "";
     if (!value) return;
     const result = await fetch("/depot", { method: "POST", body: new URLSearchParams({ url: value }) }).then((reply) => reply.json(), () => ({}));
     if (codeUrl.value.trim() !== value) return;
@@ -194,17 +204,21 @@ if (form) {
     current = value;
     request?.abort();
     showError("");
-    if (!pictures.length) $("img", shot)?.remove();
+    if (!pictures.length) {
+      preview.hidden = true;
+      $("img", shot)?.remove();
+    }
+    $(".domain", preview).textContent = "";
     status.textContent = "";
     if (!value) return;
 
-    const mine = (request = new AbortController());
+    request = new AbortController();
     status.textContent = "On va voir ton site…";
     try {
       const reply = await fetch("/lire", {
         method: "POST",
         body: new URLSearchParams({ url: value, projet: editing }),
-        signal: mine.signal,
+        signal: request.signal,
       });
       const result = await reply.json();
       if (result.error) {
@@ -216,6 +230,7 @@ if (form) {
       suggest(title, result.title);
       suggest(description, result.description);
       render();
+      preview.hidden = false;
       if (pictures.length) {
         status.textContent = REPLACED;
       } else if (result.image) {
@@ -236,10 +251,13 @@ if (form) {
     if (first?.src === cover) return;
     cover = first?.src;
     if (cover) {
+      preview.hidden = false;
       showImage(shot, cover);
       status.textContent = REPLACED;
     } else if (!first) {
       $("img", shot)?.remove();
+      preview.hidden = true;
+      status.textContent = "";
       current = "";
       read();
     }

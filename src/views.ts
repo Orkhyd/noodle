@@ -1,4 +1,7 @@
+import { readFileSync } from "node:fs";
 import { html, raw } from "hono/html";
+import { STRIPE } from "../public/bowl.js";
+import { letters } from "../public/wordmark.js";
 import { periodOf, shortDate, since } from "./dates.ts";
 import { type Connection, type Member, madeBy, type Project, type ProjectInput, type Version, type VersionInput } from "./db.ts";
 import { domainOf, forgeOf, kindOf } from "./links.ts";
@@ -14,7 +17,6 @@ export type Theme = "auto" | "light" | "dark";
 export type FieldErrors = Partial<Record<keyof ProjectInput | "image", string>>;
 
 export const NEW_IMAGE = "nouvelle";
-const SHOWN_TAGS = 12;
 const PROPOSED_TAGS = 16;
 
 const TOOLS = ["Claude Code", "Claude", "Cursor", "Lovable", "v0", "Bolt", "Replit", "Codex", "Windsurf", "GitHub Copilot"];
@@ -25,7 +27,7 @@ export const versionLabel = (name: string) => (/^\d/.test(name) ? `Version ${nam
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count > 1 ? many : one}`;
 
 function menu({ person, session, waiting }: Viewer, here: (path: string) => Markup | string): Markup {
-  if (!person) return html`<a href="/connexion"${here("/connexion")}>Se connecter</a>`;
+  if (!person) return html`<a class="sign-in" href="/connexion"${here("/connexion")}>Se connecter</a>`;
   if (!session) return html`<a href="/connexion"${here("/connexion")}>${person.status === "refused" ? "Demande refusée" : "Demande en attente"}</a>`;
   return html`<a href="/ia"${here("/ia")}>Mon IA</a>
         ${session.admin ? html`<a href="/personnes"${here("/personnes")}>Personnes${waiting ? html`<mark aria-label="${plural(waiting, "demande")}">${waiting}</mark>` : ""}</a>` : ""}
@@ -40,7 +42,23 @@ const themeSwitch = () => html`<form class="theme" method="post" action="/theme"
         ${THEMES.map(([theme, name]) => html`<button name="theme" value="${theme}" aria-label="Passer au thème ${name}" title="Passer au thème ${name}"></button>`)}
       </form>`;
 
+const icon = readFileSync(new URL("../public/favicon.svg", import.meta.url), "utf8");
+const hat = html`<g class="hat">
+  <path d="M37 73L14 62M61 49L47 28M90 39L90 16" stroke="currentColor" stroke-width="7" stroke-linecap="round"/>
+  ${raw(icon.match(/<g id="(?:noodles|bowl)">.*?<\/g>/gs)?.join("") ?? "")}
+  <path class="stripe" d="${STRIPE}"/>
+</g>`;
+const wordmark = html`<svg viewBox="10 -2 944 269" fill="currentColor" aria-hidden="true">
+  ${letters.map(({ line, fill }, i) => html`<g>
+    ${line ? html`<path class="outline" d="${line()}" stroke="currentColor" stroke-width="51" fill="none"/>` : ""}
+    ${fill ? html`<path class="solid" d="${fill()}"/>` : ""}
+    ${i === 0 ? hat : ""}
+  </g>`)}
+</svg>`;
+
 export function layout(site: Site, viewer: Viewer, page: { title?: string; path: string; theme: Theme; body: Markup }): Markup {
+  const home = page.path === "/";
+  const className = site.className ? html`<span class="class-name">${site.className}</span>` : "";
   const here = (path: string) => (path === page.path ? raw(' aria-current="page"') : "");
   const wornIn = (scheme: Theme) => (page.theme === "auto" ? `(prefers-color-scheme: ${scheme})` : page.theme === scheme ? "all" : "not all");
   return html`<!doctype html>
@@ -66,21 +84,23 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   <link rel="apple-touch-icon" href="/icon-192.png?v=3">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/style.css?v=2">
-  <script type="module" src="/panel.js?v=2"></script>
-  <script type="module" src="/app.js"></script>
+  <link rel="stylesheet" href="/style.css?v=6">
+  ${home ? html`<script type="module" src="/hero.js?v=5"></script>` : ""}
+  <script type="module" src="/panel.js?v=4"></script>
+  <script type="module" src="/app.js?v=4"></script>
   <script type="module" src="/theme.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Aller au contenu</a>
-  <header class="top">
-    <a class="brand" href="/"><img src="/favicon.svg?v=3" alt="" width="34" height="34">${site.name}</a>
-    ${site.className ? html`<span class="class-name">${site.className}</span>` : ""}
+  <header class="top${home ? " masthead" : ""}">
+    ${home ? "" : html`<a class="brand" href="/"><img src="/favicon.svg?v=3" alt="" width="34" height="34">${site.name}</a>${className}`}
     <div class="top-actions">
+      ${home ? themeSwitch() : ""}
       <nav class="menu" aria-label="Menu">${menu(viewer, here)}</nav>
-      ${themeSwitch()}
+      ${home ? "" : themeSwitch()}
       <a class="button" href="/ajouter"${here("/ajouter")}>Ajouter<span> un projet</span></a>
     </div>
+    ${home ? html`<a class="brand" href="/" aria-label="${site.name}">${wordmark}</a>${className}` : ""}
   </header>
   <main id="main">${page.body}</main>
   <footer class="foot">Des trucs à changer\u00a0? <a href="https://github.com/Orkhyd/noodle" target="_blank" rel="noopener">Contribue sur GitHub</a></footer>
@@ -231,20 +251,33 @@ export function gallery(options: {
         </div>
       </section>`,
     )}
-    <h1 class="tally">${plural(projects.length, "projet")}${
+    <h1 class="tally">
+      <span class="gallery-title">Projets de la classe</span>
+      <span role="status" aria-atomic="true">
+        <span class="total">${projects.length}</span>
+        <span class="results"></span>
+      </span>
+    </h1>
+    ${
       news.length > 0 && lastVisit !== null
-        ? html`, dont ${news.map(([count, one, many], index) => html`${index ? " et " : ""}<mark>${plural(count, one, many)}</mark>`)} ${since(lastVisit, now)}`
+        ? html`<p class="news">${news.map(([count, one, many], index) => html`${index ? " et " : ""}<mark>${plural(count, one, many)}</mark>`)} ${since(lastVisit, now)}</p>`
         : ""
-    }</h1>
+    }
 
     <div class="filters" hidden>
-      <input type="search" id="search" placeholder="Chercher un projet, un prénom, un outil" aria-label="Chercher un projet, un prénom, un outil" autocomplete="off">
+      <input type="search" id="search" placeholder="Projet, prénom ou outil" aria-label="Chercher un projet, un prénom, un outil" autocomplete="off">
       ${
         tags.length
-          ? html`<div class="tag-filters" role="group" aria-label="Filtrer par tag">
+          ? html`<button type="button" class="filter-toggle" aria-label="Filtres" aria-controls="tags" aria-expanded="false">
+              <svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" aria-hidden="true">
+                <path d="M2 7h3m6 0h11m-20 10h11m6 0h3"/><circle cx="8" cy="7" r="3"/><circle cx="16" cy="17" r="3"/>
+              </svg><span>Filtres</span>
+            </button>
+            <div class="tag-filters" id="tags" role="group" aria-label="Filtrer par tag">
               <button type="button" data-tag-filter="" aria-pressed="true">Tout</button>
-              ${tags.map(([tag, count], index) => html`<button type="button" data-tag-filter="${tag}" aria-pressed="false"${index < SHOWN_TAGS ? "" : raw(" data-rare hidden")}>${tag} <span>${count}</span></button>`)}
-            </div>`
+              ${tags.map(([tag, count]) => html`<button type="button" data-tag-filter="${tag}" aria-pressed="false">${tag} <span>${count}</span></button>`)}
+            </div>
+            <button type="button" class="active-tag" hidden></button>`
           : ""
       }
     </div>
@@ -479,47 +512,59 @@ export function projectForm(options: {
   return html`<section class="editor">
     <div>
       <h1>${project ? `Modifier ${project.title}` : "Ajouter un projet"}</h1>
-      ${project ? "" : html`<p class="shortcut">Ton IA peut le faire à ta place : <a href="/ia">connecte-la</a>, puis demande-lui.</p>`}
       <form method="post" enctype="multipart/form-data" class="fields" id="project-form" novalidate>
-        ${input("url", "Adresse du projet", {
-          attributes: `inputmode="url" autocomplete="off" spellcheck="false" maxlength="2000" required placeholder="https://mon-projet.vercel.app" ${project ? "" : "autofocus"}`,
-          hint: "Un site, un jeu, un artefact Claude partagé, un dépôt, la page d'une appli ou d'une extension. Ton projet reste hébergé là où il est.",
-        })}
-        ${input("codeUrl", "Dépôt du code", {
-          optional: true,
-          status: true,
-          attributes: 'inputmode="url" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="https://github.com/toi/mon-projet"',
-          hint: "Un dépôt public, pour que les autres puissent voir le code ou le lancer chez eux. Utile si le lien mène à une démo.",
-        })}
-        ${input("title", "Titre", { attributes: 'maxlength="80" required autocomplete="off"' })}
-        ${input("description", "En une phrase", {
-          textarea: true,
-          optional: true,
-          attributes: 'maxlength="240" rows="3"',
-        })}
-        ${input("details", "Détails", {
-          textarea: true,
-          optional: true,
-          attributes: 'maxlength="2000" rows="6"',
-          hint: "Les fonctionnalités, comment ça marche, ce qui arrive bientôt… Commence une ligne par un tiret pour faire une liste.",
-        })}
-        ${field("tags", "Tags", values.tags.join(", "), errors.tags, {
-          optional: true,
-          attributes: 'autocomplete="off" autocapitalize="none" placeholder="jeu, quiz"',
-          hint: "Pour aider les autres à trouver ton projet. 5 max, séparés par des virgules.",
-        })}
-        <div class="suggestions" role="group" aria-label="Tags proposés" hidden>${proposed.map((tag) => html`<button type="button" data-suggest="${tag}" aria-pressed="false">${tag}</button>`)}</div>
-        ${imagesField({ project, images, error: errors.image })}
-        ${input("madeWith", "Fait avec", { optional: true, attributes: 'maxlength="40" list="outils" autocomplete="off"' })}
-        <datalist id="outils">${TOOLS.map((tool) => html`<option value="${tool}"></option>`)}</datalist>
-        ${team?.people.length ? teamField(team) : ""}
-        ${input("partners", team?.people.length ? "D'autres personnes" : "Avec qui", {
-          optional: true,
-          attributes: 'maxlength="120" autocomplete="off"',
-          hint: team?.people.length ? "Les prénoms de celles qui n'ont pas de compte ici." : "Les prénoms des autres, si vous étiez plusieurs.",
-        })}
+        <div class="required-fields">
+          ${input("url", "Adresse du projet", {
+            attributes: `inputmode="url" autocomplete="off" spellcheck="false" maxlength="2000" required placeholder="https://mon-projet.vercel.app" ${project || Object.keys(errors).length ? "" : "autofocus"}`,
+            hint: "Colle un lien public. On te proposera un titre et un aperçu.",
+          })}
+          ${input("title", "Titre", { attributes: 'maxlength="80" required autocomplete="off"' })}
+        </div>
+        <p class="optional-label">Informations facultatives</p>
+        <details class="options"${errors.description || errors.details ? raw(" open") : ""}>
+          <summary>Description et détails</summary>
+          ${input("description", "En une phrase", {
+            textarea: true,
+            optional: true,
+            attributes: 'maxlength="240" rows="3"',
+          })}
+          ${input("details", "Détails", {
+            textarea: true,
+            optional: true,
+            attributes: 'maxlength="2000" rows="6"',
+            hint: "Les fonctionnalités, comment ça marche, ce qui arrive bientôt… Commence une ligne par un tiret pour faire une liste.",
+          })}
+        </details>
+        <details class="options"${errors.tags || errors.image || errors.codeUrl ? raw(" open") : ""}>
+          <summary>Images, tags et code</summary>
+          ${field("tags", "Tags", values.tags.join(", "), errors.tags, {
+            optional: true,
+            attributes: 'autocomplete="off" autocapitalize="none" placeholder="jeu, quiz"',
+            hint: "Pour aider les autres à trouver ton projet. 5 max, séparés par des virgules.",
+          })}
+          <div class="suggestions" role="group" aria-label="Tags proposés" hidden>${proposed.map((tag) => html`<button type="button" data-suggest="${tag}" aria-pressed="false">${tag}</button>`)}</div>
+          ${imagesField({ project, images, error: errors.image })}
+          ${input("codeUrl", "Dépôt du code", {
+            optional: true,
+            status: true,
+            attributes: 'inputmode="url" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="https://github.com/toi/mon-projet"',
+            hint: "Un dépôt public, pour que les autres puissent voir le code ou le lancer chez eux. Utile si le lien mène à une démo.",
+          })}
+        </details>
+        <details class="options"${errors.madeWith || errors.partners ? raw(" open") : ""}>
+          <summary>Équipe et outils</summary>
+          ${input("madeWith", "Fait avec", { optional: true, attributes: 'maxlength="40" list="outils" autocomplete="off"' })}
+          <datalist id="outils">${TOOLS.map((tool) => html`<option value="${tool}"></option>`)}</datalist>
+          ${team?.people.length ? teamField(team) : ""}
+          ${input("partners", team?.people.length ? "D'autres personnes" : "Avec qui", {
+            optional: true,
+            attributes: 'maxlength="120" autocomplete="off"',
+            hint: team?.people.length ? "Les prénoms de celles qui n'ont pas de compte ici." : "Les prénoms des autres, si vous étiez plusieurs.",
+          })}
+        </details>
         <button class="button">${project ? "Enregistrer" : "Ajouter le projet"}</button>
       </form>
+      ${project ? "" : html`<p class="shortcut">Tu préfères passer par ton IA&#8239;? <a href="/ia">Connecte-la</a>.</p>`}
       ${
         project
           ? html`<div class="danger">
@@ -539,10 +584,10 @@ export function projectForm(options: {
       }
     </div>
     <aside class="preview" aria-label="Aperçu de la carte">
-      <div class="card" id="preview">
+      <div class="card" id="preview" ${project || (values.url && !errors.url) ? "" : "hidden"}>
         ${shot(sample)}
-        <h3>${sample.title}</h3>
-        <p class="domain">${values.url && !errors.url ? domainOf(values.url) : "mon-projet.vercel.app"}</p>
+        <h3>${values.title || sample.title}</h3>
+        <p class="domain">${values.url && !errors.url ? domainOf(values.url) : ""}</p>
         <p class="description">${values.description}</p>
       </div>
       <p class="hint" id="preview-status" role="status"></p>

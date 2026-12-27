@@ -1042,7 +1042,7 @@ test("what is new is counted from the previous visit", async () => {
   await zoe.send("/ajouter", { url: "b.fr", title: "B" });
   clock.now += 24 * 60 * MINUTE;
   const back = (await tom.send("/")).body;
-  assert.match(back, /2 projets, dont <mark>1 nouveau<\/mark> depuis le 22 décembre/);
+  assert.match(back, /<mark>1 nouveau<\/mark> depuis le 22 décembre/);
   assert.equal(back.match(/class="sticker"/g)?.length, 1);
 
   clock.now += 5 * MINUTE;
@@ -1230,7 +1230,7 @@ test("a project updated since the previous visit is marked with its version", as
   await announce("2.0");
   clock.now += 24 * 60 * MINUTE;
   const page = (await tom.send("/")).body;
-  assert.match(page, /1 projet, dont <mark>1 mis à jour<\/mark> depuis le 22 décembre/);
+  assert.match(page, /<mark>1 mis à jour<\/mark> depuis le 22 décembre/);
   assert.match(page, /class="sticker">Version 2\.0</);
   await zoe.send("/ajouter", { url: "b.fr", title: "B" });
   assert.match((await tom.send("/")).body, /dont <mark>1 nouveau<\/mark> et <mark>1 mis à jour<\/mark>/);

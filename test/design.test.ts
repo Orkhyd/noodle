@@ -1,0 +1,205 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import test from "node:test";
+import { chromium } from "playwright-core";
+import type { Project, ProjectInput } from "../src/db.ts";
+import { gallery, layout, projectForm } from "../src/views.ts";
+
+const site = { name: "Noodle", className: "", url: "http://localhost" };
+const viewer = { person: null, session: null, waiting: 0 };
+const blank: ProjectInput = { title: "", description: "", details: "", url: "", codeUrl: "", madeWith: "", tags: [], partners: "" };
+const projects: Project[] = ["Atlas", "Studio", "Piano", "Jardin"].map((title, i) => ({
+  ...blank, id: i + 1, title, url: `https://example.org/${i}`, author: i ? "Lou" : "Noé", memberId: i ? 2 : 1,
+  coauthors: [], createdAt: 1, shotAt: null, shotPending: 0, media: [], ownImages: [],
+  tags: [i === 2 ? "musique" : "outil"], description: "Un projet de la classe.",
+  details: i ? "- Exemple de fonctionnalité\n".repeat(12) : "",
+}));
+
+test("gallery and project editor", async (t) => {
+  const executablePath = process.env.CHROMIUM_PATH;
+  const channel = executablePath || existsSync(chromium.executablePath()) ? undefined : process.env.BROWSER_CHANNEL ?? (process.platform === "win32" ? "msedge" : "chrome");
+  const browser = await chromium.launch({ executablePath, channel });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce", hasTouch: true });
+  const errors: Error[] = [];
+  page.on("pageerror", (error) => errors.push(error));
+  page.setDefaultTimeout(4000);
+
+  await page.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    if (url.origin !== site.url) return route.abort();
+    if (route.request().isNavigationRequest()) {
+      const body = path === "/"
+        ? gallery({ projects, versions: [], invitations: [], pushKey: "", session: null, now: 1, lastVisit: null })
+        : projectForm({
+            values: blank, errors: url.search ? { tags: "Cinq tags au plus." } : {}, images: [], team: null, canLeave: false, usedTags: [],
+          });
+      return route.fulfill({ contentType: "text/html", body: String(await layout(site, viewer, { path, theme: "auto", body })) });
+    }
+    if (path === "/fonts/archivo.woff2") return route.fulfill({ path: "node_modules/@fontsource-variable/archivo/files/archivo-latin-standard-normal.woff2" });
+    if (/^\/[\w.-]+\.(js|css|svg)$/.test(path)) return route.fulfill({ path: `public${path}` });
+    return route.abort();
+  });
+
+  const row = (id: number) => page.locator(`#projet-${id} .visit`);
+  const current = page.locator('.visit[aria-current="true"]');
+  const search = page.locator("#search");
+  const go = async (path: string) => {
+    await page.goto(site.url + path);
+    await page.evaluate(() => document.fonts.ready);
+  };
+
+  await t.test("the gallery renders the complete masthead before scripts, with no modal or layout shift", async () => {
+    const response = await page.goto(site.url);
+    assert.ok(response);
+    const html = await response.text();
+    assert.match(html, /class="top masthead"/);
+    assert.match(html, /id="bowl"/);
+    await page.evaluate(() => document.fonts.ready);
+    const logo = page.locator(".masthead .brand svg");
+    assert.equal(await logo.locator(":scope > g").count(), 6);
+    assert.equal(await logo.locator(".hat").getAttribute("transform"), null);
+    const first = await row(1).boundingBox();
+    await page.locator(".brand").press("Enter");
+    assert.equal(await page.locator("dialog").count(), 0);
+    assert.deepEqual(await current.allTextContents(), ["Atlas"]);
+    assert.deepEqual(await row(1).boundingBox(), first);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await go("/");
+    const moving = () => page.waitForFunction(() => {
+      const pose = document.querySelector(".hat")?.getAttribute("transform");
+      return pose && pose !== "rotate(0 106 112)";
+    });
+    await moving();
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.waitForSelector('.hat[transform="rotate(0 106 112)"]');
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.locator(".brand").press("Enter");
+    await moving();
+    assert.equal(await page.locator("dialog").count(), 0);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+  });
+
+  await t.test("five quick taps open Night Shift on demand and leave the gallery intact", async () => {
+    await go("/");
+    const logo = page.locator(".masthead .brand");
+    const shop = page.getByRole("dialog", { name: "Noodle · Service de nuit" });
+    const chef = shop.getByRole("button", { name: "Saluer le chef" });
+    const heart = shop.locator("#hearts use").first();
+    await logo.click({ clickCount: 4 });
+    assert.equal(await page.evaluate(() => performance.getEntriesByType("resource").some(({ name }) => name.includes("night-shift"))), false);
+    await go("/");
+    await logo.click({ clickCount: 5 });
+    await shop.waitFor();
+    assert.ok(await chef.evaluate((button) => button === document.activeElement));
+    assert.equal(await heart.getAttribute("opacity"), "0");
+    await page.keyboard.press("Space");
+    assert.equal(await heart.getAttribute("opacity"), "1");
+    await chef.tap();
+    assert.equal(await heart.getAttribute("opacity"), "0");
+    await page.keyboard.press("Escape");
+    await page.locator("dialog").waitFor({ state: "detached" });
+    assert.ok(await logo.evaluate((link) => link === document.activeElement));
+    assert.deepEqual(await current.allTextContents(), ["Atlas"]);
+    await logo.click({ clickCount: 5 });
+    const close = shop.getByRole("button", { name: "Fermer" });
+    await close.waitFor();
+    const button = await close.boundingBox();
+    const cross = await close.locator("path").boundingBox();
+    assert.ok(button && cross);
+    assert.equal(cross.x + cross.width / 2, button.x + button.width / 2);
+    assert.equal(cross.y + cross.height / 2, button.y + button.height / 2);
+    await close.tap();
+    await page.locator("dialog").waitFor({ state: "detached" });
+  });
+
+  await t.test("filtering, no matches and clearing keep one shareable preview", async () => {
+    await go("/");
+    const filters = page.locator(".filter-toggle");
+    assert.equal(await filters.getAttribute("aria-expanded"), "false");
+    await filters.click();
+    await page.keyboard.press("Escape");
+    assert.equal(await filters.getAttribute("aria-expanded"), "false");
+    await filters.click();
+    await page.locator('[data-tag-filter="musique"]').click();
+    assert.equal(await page.locator(".results").innerText(), "1 projet sur 4");
+    assert.equal(await page.locator(".period-label p").innerText(), "1 projet");
+    await page.locator(".active-tag").click();
+    await page.reload();
+    assert.deepEqual(await current.allTextContents(), ["Piano"]);
+    await search.fill("zzz");
+    assert.equal(await current.count(), 0);
+    assert.equal(await page.locator("#panel").isVisible(), false);
+    await page.locator("#clear").click();
+    assert.deepEqual(await current.allTextContents(), ["Atlas"]);
+    await row(3).click();
+    await search.fill("Atlas");
+    await search.clear();
+    await page.reload();
+    assert.equal(await page.locator(".about h2").innerText(), "Atlas");
+    await page.locator("#projet-2 > .meta a").click();
+    assert.equal(await search.inputValue(), "Lou");
+    assert.equal(await page.locator(".card:visible").count(), 3);
+  });
+
+  await t.test("keyboard focus moves independently of the selected project", async () => {
+    await go("/");
+    const action = page.locator(".buttons > a").first();
+    const y = await action.evaluate((el) => el.getBoundingClientRect().top);
+    await search.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    assert.deepEqual(await current.allTextContents(), ["Studio"]);
+    await row(2).press("Enter");
+    assert.equal(await page.locator(".about h2:focus").count(), 1);
+    for (let i = 0; i < 6 && !(await page.locator(".follow:focus").count()); i++) await page.keyboard.press("Tab");
+    assert.equal(await page.locator(".follow:focus").count(), 1);
+    assert.equal(await page.locator(".about h2").innerText(), "Studio");
+    assert.equal(await action.evaluate((el) => el.getBoundingClientRect().top), y);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#projet-2 .visit:focus").count(), 1);
+    await page.locator(".brand").click();
+    assert.deepEqual(await current.allTextContents(), ["Studio"]);
+  });
+
+  await t.test("phones start collapsed, keep the next title visible and respect links", async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await go("/");
+    assert.equal(await current.count(), 0);
+    await page.locator(".brand").tap();
+    assert.equal(await page.locator(".masthead svg").isVisible(), true);
+    assert.equal(await page.locator("dialog").count(), 0);
+    assert.equal(await current.count(), 0);
+    await page.locator(".filter-toggle").tap();
+    await page.locator('[data-tag-filter="musique"]').tap();
+    assert.equal(await page.locator(".active-tag").innerText(), "musique");
+    await page.locator(".active-tag").tap();
+    await row(2).tap();
+    await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+    await row(3).tap();
+    const title = await row(3).evaluate((el) => el.getBoundingClientRect().top);
+    assert.ok(title > await page.locator(".filters").evaluate((el) => el.getBoundingClientRect().bottom) && title < 844);
+    await page.reload();
+    assert.equal(await row(3).getAttribute("aria-expanded"), "true");
+    await row(1).tap();
+    assert.equal(await page.locator("#panel .details").count(), 0);
+    await row(1).tap();
+    assert.equal(await current.count(), 0);
+    assert.equal(new URL(page.url()).hash, "");
+  });
+
+  await t.test("short form, link to an optional field and validation focus", async () => {
+    await go("/ajouter");
+    assert.equal(await page.locator(".masthead").count(), 0);
+    assert.equal(await page.locator(".brand img").isVisible(), true);
+    assert.equal(await page.locator(".options[open]").count(), 0);
+    assert.ok(await page.locator("#project-form > button").evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight));
+    await go("/projet/1/modifier#image");
+    await page.locator("#image").waitFor();
+    await go("/ajouter?error");
+    assert.equal(await page.locator(".options[open] #tags:focus").count(), 1);
+  });
+  assert.deepEqual(errors, []);
+});
