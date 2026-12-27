@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import test from "node:test";
 import { chromium } from "playwright-core";
 import type { Project, ProjectInput } from "../src/db.ts";
@@ -16,14 +16,14 @@ const projects: Project[] = ["Atlas", "Studio", "Piano", "Jardin"].map((title, i
   details: i ? "- Exemple de fonctionnalité\n".repeat(12) : "",
 }));
 
-test("the stylesheet draws each piece of the noodle when the one before it ends", () => {
-  const css = readFileSync("public/style.css", "utf8");
+test("each shadow starts on its own strand, never before or after it", () => {
   for (const kind of ["large", "small"] as const) {
-    const { pieces, tail, thread } = noodle(kind);
-    for (const { name, delay, time } of [...pieces, tail, thread]) {
-      const line = `.noodle.${kind}:not(.drawn) .${name} { animation-delay: ${delay.toFixed(3)}s; animation-duration: ${time.toFixed(3)}s;`;
-      assert.ok(css.includes(line), line);
-    }
+    const { pieces, tail, seamFrom } = noodle(kind);
+    const starts = [...pieces, tail].sort((a, b) => a.from - b.from);
+    starts.forEach((piece, i) => {
+      const next = starts[i + 1]?.from ?? seamFrom;
+      assert.ok(piece.shadeFrom >= piece.from && piece.shadeFrom < next, `${kind} ${i}`);
+    });
   }
 });
 
@@ -219,6 +219,25 @@ test("gallery and project editor", async (t) => {
     });
     assert.equal(ring.outlineStyle, "solid");
     assert.ok(ring.wide > 0.6 && ring.high > 0.9, JSON.stringify(ring));
+  });
+
+  await t.test("the noodle pours itself on arrival, then leaves the finished drawing", async () => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto(site.url);
+    const inked = () => page.evaluate(() => {
+      const canvas = document.querySelector<HTMLCanvasElement>(".pour");
+      const pixels = canvas?.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data;
+      return pixels ? pixels.filter((_, i) => i % 4 === 3 && pixels[i]).length : 0;
+    });
+    await page.waitForSelector(".pour", { state: "attached" });
+    await page.waitForTimeout(250);
+    const early = await inked();
+    await page.waitForTimeout(400);
+    assert.ok(early > 0 && (await inked()) > early);
+    await page.waitForSelector(".noodle.word.large.drawn");
+    await page.waitForSelector(".pour", { state: "detached" });
+    assert.equal(await page.locator(".noodle.word.large").evaluate((svg) => getComputedStyle(svg).visibility), "visible");
+    await page.emulateMedia({ reducedMotion: "reduce" });
   });
 
   await t.test("the bowl appears once drawn, and its flat drawing replaces it without 3D", async () => {

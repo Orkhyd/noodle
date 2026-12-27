@@ -16,7 +16,6 @@ const CUTS = [0, 2.3, 6, 8, 10, 12, 14.15, 15.8, 20.02, 23.05];
 const RINGS = [2, 4];
 const ORDER = [0, 1, 3, 5, 2, 4, 6, 7, 8];
 export const LEAD = 1000;
-export const DRAWING = 1.9;
 
 const round = (v) => Math.round(v * 10) / 10;
 const text = (...values) => values.map(round).join(" ");
@@ -135,9 +134,6 @@ export function noodle(kind) {
   const begin = placed[0];
   const lead = (d, from) => (from <= 0 ? d.replace(/^M/, `M${round(begin[0] - LEAD)} ${round(begin[1])}L`) : d);
   const piece = (from, to, closing = "") => lead(path(Math.max(0, from), to) + closing, from);
-  const whole = length(end) + 800 * (small ? SMALL.scale : 1);
-  const clock = (position) => (1 - (1 - length(position) / whole) ** 0.7) * DRAWING;
-  const span = (from, to) => ({ delay: clock(from), time: clock(to) - clock(from) });
   const pieces = ORDER.map((i) => {
     const from = CUTS[i];
     const ring = RINGS.includes(i);
@@ -150,8 +146,10 @@ export function noodle(kind) {
       shade: clean || !i ? line : piece(from + 0.12, to, closing),
       shine: clean ? line : piece(from - 0.1, to, closing),
       round: i === 0,
-      name: `p${i}`,
-      ...span(from, CUTS[i + 1]),
+      ring,
+      from: i ? length(clean ? from : from - 0.01) : -LEAD,
+      shadeFrom: i ? length(clean ? from : from + 0.12) : -LEAD,
+      shineFrom: i ? length(clean ? from : from - 0.1) : -LEAD,
     };
   });
   const seam = path(end - 0.1, end);
@@ -180,9 +178,8 @@ export function noodle(kind) {
     width: small ? 390 : 1440,
     height: small ? 330 : 480,
     pieces,
-    tail: { line: piece(tail - 0.01, end), shine: piece(tail - 0.1, end), shade: piece(tail + 0.12, tail + 1.3), name: "p9", ...span(tail, end) },
-    thread: { name: "p10", delay: clock(end), time: DRAWING - clock(end) },
-    hidden: 1 - (LEAD - 20) / (LEAD + length(CUTS[1])),
+    tail: { line: piece(tail - 0.01, end), shine: piece(tail - 0.1, end), shade: piece(tail + 0.12, tail + 1.3), from: length(tail - 0.01), shineFrom: length(tail - 0.1), shadeFrom: length(tail + 0.12), round: false, ring: false },
+    seamFrom: length(end - 0.1),
     strand,
     shelfAt: (x) => shelf.reduce((best, dot) => (Math.abs(dot[0] - x) < Math.abs(best[0] - x) ? dot : best))[1] - (small ? 7 : 17),
   };

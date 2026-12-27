@@ -14,10 +14,6 @@ const drawings = Object.fromEntries(
   }),
 );
 
-document.querySelector(".hero")?.addEventListener("animationend", ({ target }) => {
-  if (target.closest(".thread")) for (const svg of document.querySelectorAll(".noodle")) svg.classList.add("drawn");
-});
-
 let shown = [];
 let stops = [];
 let heights = [];

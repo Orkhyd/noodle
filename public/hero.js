@@ -1,4 +1,5 @@
 import { calm } from "/gl.js";
+import { drawn } from "/pour.js";
 import { letters } from "/wordmark.js";
 
 const brand = document.querySelector(".masthead .brand");
@@ -136,9 +137,9 @@ brand.addEventListener("click", async (event) => {
 
 play();
 
-function serve() {
-  const drawing = calm.matches ? 0 : 2000 - performance.now();
-  setTimeout(() => import("/ramen.js").catch(() => document.querySelector(".hero")?.classList.add("flat")), Math.max(0, drawing));
+async function serve() {
+  await drawn;
+  import("/ramen.js").catch(() => document.querySelector(".hero")?.classList.add("flat"));
 }
 if (document.querySelector(".hero")) {
   if (document.readyState === "complete") serve();

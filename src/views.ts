@@ -58,21 +58,26 @@ const wordmark = html`<svg viewBox="10 -2 944 269" fill="currentColor" aria-hidd
 </svg>`;
 
 function drawing(kind: "large" | "small"): Markup {
-  const { width, height, pieces, tail, thread, strand } = noodle(kind);
-  const stroke = (name: string, d: string, part = "") => html`<path class="${name}" pathLength="1" d="${d}"${part ? raw(` data-part="${part}"`) : ""}/>`;
+  const { width, height, pieces, tail, seamFrom, strand } = noodle(kind);
+  const stroke = (name: string, d: string, from: number, part = "") => html`<path class="${name}" data-from="${from.toFixed(1)}" d="${d}"${part ? raw(` data-part="${part}"`) : ""}/>`;
   const { line, tip } = strand({ stops: [] });
-  const loose = (name: string) => html`${stroke(`${name} round ${thread.name}`, tip, "tip")}${stroke(`${name} ${thread.name}`, line, "line")}`;
-  const ends = (piece: { round: boolean; name: string }) => `${piece.round ? " round" : ""} ${piece.name}`;
+  const loose = (name: string) => html`${stroke(`${name} round`, tip, 0, "tip")}${stroke(name, line, seamFrom, "line")}`;
+  const layers = [...pieces, tail].map((piece) => {
+    const end = `${piece.round ? " round" : ""}${piece.ring ? " ring" : ""}`;
+    return {
+      ground: stroke(`ground-line${end}`, piece.line, piece.from),
+      dough: html`<g mask="url(#dough-${kind})">${stroke(`shade${end}`, piece.shade, piece.shadeFrom)}</g>${stroke(`edge${end}`, piece.line, piece.from)}${stroke(`body${end}`, piece.line, piece.from)}${stroke(`shine${end}`, piece.shine, piece.shineFrom)}`,
+    };
+  });
   const box = `viewBox="0 0 ${width} ${height}" aria-hidden="true"`;
   return html`<svg class="noodle thread ${kind}" ${raw(box)}>
     <g class="ground">${loose("ground-line")}</g>
-    ${loose("edge")}${loose("body")}${stroke(`shine round ${thread.name}`, line, "line")}
+    ${loose("edge")}${loose("body")}${stroke("shine round", line, seamFrom, "line")}
   </svg>
   <svg class="noodle word ${kind}" ${raw(box)}>
     <mask id="dough-${kind}" maskUnits="userSpaceOnUse" x="-60" y="-20" width="${width + 80}" height="${height + 60}">${pieces.map((piece) => html`<path class="dough${piece.round ? " round" : ""}" d="${piece.line}"/>`)}</mask>
-    <g class="ground">${pieces.map((piece) => stroke(`ground-line${ends(piece)}`, piece.line))}${stroke(`ground-line ${tail.name}`, tail.line)}</g>
-    ${pieces.map((piece) => html`<g mask="url(#dough-${kind})">${stroke(`shade${ends(piece)}`, piece.shade)}</g>${stroke(`edge${ends(piece)}`, piece.line)}${stroke(`body${ends(piece)}`, piece.line)}${stroke(`shine${ends(piece)}`, piece.shine)}`)}
-    <g mask="url(#dough-${kind})">${stroke(`shade ${tail.name}`, tail.shade)}</g>${stroke(`edge ${tail.name}`, tail.line)}${stroke(`body ${tail.name}`, tail.line)}${stroke(`shine ${tail.name}`, tail.shine)}
+    <g class="ground">${layers.map(({ ground }) => ground)}</g>
+    ${layers.map(({ dough }) => dough)}
   </svg>`;
 }
 const drawings = [drawing("large"), drawing("small")];
@@ -115,9 +120,11 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
   ${home ? html`<link rel="preload" href="/cooper.woff2" as="font" type="font/woff2" crossorigin>` : ""}
-  <link rel="stylesheet" href="/style.css?v=8">
-  ${home ? html`<script type="module" src="/hero.js?v=7"></script>` : ""}
-  <script type="module" src="/panel.js?v=6"></script>
+  <link rel="stylesheet" href="/style.css?v=9">
+  ${home ? html`<script type="module" src="/pour.js"></script>
+  ${["gl", "strand", "noodle", "wordmark", "tint", "carousel", "follow"].map((name) => html`<link rel="modulepreload" href="/${name}.js">`)}
+  <script type="module" src="/hero.js?v=8"></script>` : ""}
+  <script type="module" src="/panel.js?v=7"></script>
   <script type="module" src="/app.js?v=5"></script>
   <script type="module" src="/theme.js"></script>
 </head>
