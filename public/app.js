@@ -17,7 +17,7 @@ if (search) {
   const periods = $$(".period");
   const params = new URLSearchParams(location.search);
   let tag = buttons.find((button) => button.dataset.tagFilter === params.get("tag"))?.dataset.tagFilter ?? "";
-  search.value = params.get("q") ?? "";
+  search.value = params.get("q") ?? search.value;
 
   new ResizeObserver(() => {
     document.documentElement.style.setProperty("--filter-height", `${filters.offsetHeight}px`);

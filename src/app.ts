@@ -390,6 +390,8 @@ export function createApp(options: {
     }),
   );
 
+  app.get("/:file{.+\\.(css|js|svg)}", compress());
+  app.get("/", compress());
   app.get("/:file{.+\\.(css|js|png|svg)}", etag());
   app.get("*", serveStatic({ root: "./public", onFound: (path, c) => c.header("Cache-Control", path.endsWith(".woff2") ? "public, max-age=604800" : "no-cache") }));
   app.get(

@@ -129,12 +129,13 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
   ${classic ? classicFiles(home) : html`${home ? html`<link rel="preload" href="/cooper.woff2" as="font" type="font/woff2" crossorigin>` : ""}
-  <link rel="stylesheet" href="/style.css?v=13">
-  ${home ? html`<script type="module" src="/pour.js"></script>
+  <link rel="stylesheet" href="/style.css?v=14">
+  ${home ? html`<script type="module" src="/reveal.js"></script>
+  <script type="module" src="/pour.js"></script>
   ${["gl", "strand", "noodle", "wordmark", "tint", "carousel", "follow", "keys", "shuffle"].map((name) => html`<link rel="modulepreload" href="/${name}.js">`)}
   <script type="module" src="/hero.js?v=8"></script>` : ""}
-  <script type="module" src="/panel.js?v=11"></script>
-  <script type="module" src="/app.js?v=6"></script>`}
+  <script type="module" src="/panel.js?v=12"></script>
+  <script type="module" src="/app.js?v=7"></script>`}
   <script type="module" src="/theme.js"></script>
 </head>
 <body>
@@ -248,6 +249,11 @@ function card(project: Project, now: number, options: { sticker: string; version
   </li>`;
 }
 
+const waitingPanel = html`<div class="stage waiting" aria-hidden="true">
+      <div class="head"><i class="bone title"></i><i class="bone action"></i></div>
+      <div class="screen"><i class="bone"></i></div>
+    </div>`;
+
 export function gallery(options: {
   projects: Project[];
   /** Of all projects, newest first. */
@@ -315,8 +321,9 @@ export function gallery(options: {
         : ""
     }
 
-    <div class="filters" hidden>
+    <div class="filters" ${classic ? "hidden" : ""}>
       <input type="search" id="search" placeholder="Projet, prénom ou outil" aria-label="Chercher un projet, un prénom, un outil" autocomplete="off">
+      ${classic ? "" : html`<kbd aria-hidden="true">/</kbd>`}
       ${
         tags.length
           ? html`<button type="button" class="filter-toggle" aria-label="Filtres" aria-controls="tags" aria-expanded="false">
@@ -351,7 +358,7 @@ export function gallery(options: {
       </section>`,
     )}
     ${classic ? "" : raw("</div>")}
-    <aside id="panel" aria-label="Projet sélectionné" data-push-key="${pushKey}"></aside>
+    <aside id="panel" aria-label="Projet sélectionné" data-push-key="${pushKey}">${classic ? "" : waitingPanel}</aside>
     ${classic ? "" : raw("</div>")}`;
 }
 

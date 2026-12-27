@@ -322,6 +322,32 @@ test("gallery and project editor", async (t) => {
     assert.ok(Math.abs(lengths.at(-1)! - settled) < 3, `the noodle rests at ${lengths.at(-1)} instead of ${settled}`);
   });
 
+  await t.test("before the scripts and the pictures arrive, everything already has its place", async () => {
+    await page.route("**/panel.js*", (route) => route.abort());
+    await page.route("**/app.js*", (route) => route.abort());
+    await go("/");
+    assert.equal(await page.locator("#panel .waiting").isVisible(), true);
+    const place = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".filters, .card")].map((node) => node.offsetTop));
+    const early = await place();
+    await page.unroute("**/panel.js*");
+    await page.unroute("**/app.js*");
+    await go("/");
+    await page.waitForSelector(".card.selected");
+    assert.equal(await page.locator(".waiting").count(), 0);
+    assert.deepEqual(await place(), early);
+    const shot = page.locator("#projet-2 .shot");
+    const opacity = () => shot.locator("img").evaluate((image) => getComputedStyle(image).opacity);
+    await shot.evaluate((node) => node.append(new Image()));
+    assert.equal(await opacity(), "0");
+    assert.equal(await shot.locator(".cover").evaluate((cover) => getComputedStyle(cover).visibility), "hidden");
+    await shot.locator("img").evaluate((image) => ((image as HTMLImageElement).src = "/favicon.svg"));
+    await page.waitForSelector("#projet-2 img.ready");
+    assert.equal(await opacity(), "1");
+    await shot.locator("img").evaluate((image) => ((image as HTMLImageElement).src = "/apercus/404"));
+    await page.waitForSelector("#projet-2 img.broken", { state: "attached" });
+    assert.equal(await shot.locator(".cover").isVisible(), true);
+  });
+
   await t.test("the bowl appears once drawn, and its flat drawing replaces it without 3D", async () => {
     await go("/");
     await page.waitForFunction(() => document.querySelector(".hero.flat, .bowl:not([hidden])"));

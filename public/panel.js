@@ -17,7 +17,7 @@ function start() {
   const stage = make("div", "stage");
   const about = make("div", "about");
   panel.tabIndex = -1;
-  panel.append(stage, about);
+  panel.replaceChildren(stage, about);
 
   let selected = null;
   let active = null;
@@ -285,9 +285,9 @@ function start() {
   };
   listenToKeys(Object.fromEntries(Object.entries(actions).map(([name, action]) => [name, wide(action)])));
   const hint = make("button", "keys-hint", { type: "button", ariaLabel: "Raccourcis clavier" });
-  hint.append(make("kbd", "", { textContent: "?" }), "Raccourcis");
+  hint.append("Raccourcis ", make("kbd", "", { textContent: "?" }));
   hint.addEventListener("click", showHelp);
-  document.querySelector(".period").before(hint);
+  document.querySelector(".look").before(hint);
   let shuffle = null;
   document.addEventListener("filtering", () => {
     if (calm.matches) return;
