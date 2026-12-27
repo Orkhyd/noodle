@@ -97,7 +97,7 @@ const beside = {
       return mix(side(j), side(j + 1), ease((y - mids[j]) / (below - mids[j])));
     };
     const lead = weight(0, u) * (1 - ease((mids[0] - start) / 90));
-    return { at: { start, end: last + 88, centre: mids[i] + gap * (u - i), spread: clamp(gap * 0.68, 50, 84), lead, middle, bend }, waves };
+    return { at: { start, end: last + 72, centre: mids[i] + gap * (u - i), spread: clamp(gap * 0.68, 50, 84), lead, middle, bend }, waves };
   },
   curve: ({ at, waves }) => (y) => mix(waves(y), at.middle + at.bend, Math.exp(-((Math.abs(y - at.centre) / at.spread) ** 2.5))),
   sweep({ start, lead }, x) {

@@ -487,6 +487,9 @@ kbd { display: inline-grid; place-items: center; min-width: 26px; height: 26px; 
   .filters.stuck::before { opacity: 1; transition-duration: 0.28s; }
   .tally { font-size: clamp(1.15rem, calc(29 * var(--u)), 1.95rem); }
   .period + .period { margin-top: 18px; }
+  .list { box-sizing: border-box; min-height: calc(285 * var(--u) - 40px); padding-bottom: max(0px, calc(107 * var(--u) - 66px)); }
+  .followed h3 { display: flex; align-items: center; }
+  .followed h3::after { flex: none; }
   .period-label { padding-bottom: 6px; transform: translateY(var(--down, 0)); }
   .glow { position: absolute; left: calc(130 * var(--u)); top: 0; z-index: 0; width: calc(444 * var(--u)); border-radius: 16px; background: var(--pale); transform: translateY(calc(var(--down, 0px) - 50%)); }
   .cards .card { display: grid; grid-template-columns: var(--thumb) minmax(0, 1fr) auto; column-gap: var(--gap); align-items: center; min-height: 85px; padding: 11px 12px 11px var(--edge); cursor: pointer; scroll-margin-block: calc(var(--filter-height, 66px) + 14px) 24px; transform: translateY(var(--down, 0)); }

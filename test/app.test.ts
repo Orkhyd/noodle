@@ -49,6 +49,7 @@ function setup() {
       await web.hold;
       return image.includes("casse") ? null : Buffer.from(`converti ${image.subarray(8)}`);
     },
+    shrink: async (image: Buffer) => Buffer.from(`petite ${image}`),
     signIn: pretendGoogle,
     push: async ({ endpoint }: Device, message: Message) => {
       const answer = phone.answers.shift() ?? "sent";
@@ -106,6 +107,8 @@ const picture = (content: string, start = PNG) => new File([Buffer.from(start + 
 
 const addressesOf = (store: ReturnType<typeof openStore>, id = 1) => store.project(id)?.ownImages.map((name) => `/apercus/${id}/${name}`) ?? [];
 
+const picturesIn = (folder: string) => readdirSync(folder).filter((name) => !name.endsWith(".petite.jpg"));
+
 const settle = () => new Promise((done) => setTimeout(done, 30));
 
 test("adding needs an accepted account; browsing does not", async () => {
@@ -144,7 +147,7 @@ test("a project added by one person is shown to everybody, with its preview", as
   const page = (await visitor().send("/")).body;
   assert.match(page, />1 projet</);
   assert.match(page, /href="https:\/\/mon-jeu\.vercel\.app"/);
-  assert.match(page, /src="\/apercus\/1\?v=\d+"/);
+  assert.match(page, /data-full="\/apercus\/1\?v=\d+"/);
   assert.doesNotMatch(page, /\/modifier/);
   assert.equal((await visitor().send("/apercus/1")).body, "jpeg");
 });
@@ -158,7 +161,7 @@ test("the pictures and the video of a game are kept with it, replaced with it an
   await zoe.send("/ajouter", { url: "zoe.itch.io/jeu", title: "Jeu" });
   await zoe.send("/ajouter", { url: "zoe.itch.io/autre", title: "Autre" });
   await settle();
-  assert.deepEqual(readdirSync(shotsDir).sort(), ["1-0.jpg", "1-1.gif", "1.jpg", "2-0.jpg", "2-1.gif", "2.jpg"]);
+  assert.deepEqual(picturesIn(shotsDir).sort(), ["1-0.jpg", "1-1.gif", "1.jpg", "2-0.jpg", "2-1.gif", "2.jpg"]);
 
   const at = store.project(1)?.shotAt;
   const slides = [{ src: `/apercus/1/0?v=${at}`, video: "youtube/abc123def45" }, { src: `/apercus/1/1?v=${at}`, video: "" }];
@@ -175,9 +178,9 @@ test("the pictures and the video of a game are kept with it, replaced with it an
   web.reply = { ...page, media: [{ image: Buffer.from("new"), type: "jpg", video: "" }] };
   await zoe.send("/projet/1/apercu", {});
   await settle();
-  assert.deepEqual(readdirSync(shotsDir).filter((name) => name.startsWith("1")).sort(), ["1-0.jpg", "1.jpg"]);
+  assert.deepEqual(picturesIn(shotsDir).filter((name) => name.startsWith("1")).sort(), ["1-0.jpg", "1.jpg"]);
   await zoe.send("/projet/1/retirer", {});
-  assert.deepEqual(readdirSync(shotsDir).sort(), ["2-0.jpg", "2-1.gif", "2.jpg"]);
+  assert.deepEqual(picturesIn(shotsDir).sort(), ["2-0.jpg", "2-1.gif", "2.jpg"]);
 });
 
 test("a project can come with its own picture, which stays until its author takes it away", async () => {
@@ -195,7 +198,7 @@ test("a project can come with its own picture, which stays until its author take
   assert.equal((await zoe.send("/projet/1/modifier", { ...values, image: picture("un") })).status, 303);
   const own = addressesOf(store)[0] ?? "";
   const home = (await visitor().send("/")).body;
-  assert.ok(home.includes(`src="${own}"`) && home.includes("data-own") && home.includes('data-media="[]"'));
+  assert.ok(home.includes(`src="${own}/petite" data-full="${own}"`) && home.includes("data-own") && home.includes('data-media="[]"'));
   assert.doesNotMatch((await zoe.send("/")).body, /Ajouter des images/);
   assert.equal((await visitor().send(own)).body, "converti un");
 
@@ -210,14 +213,49 @@ test("a project can come with its own picture, which stays until its author take
   await zoe.send("/projet/1/modifier", { ...values, "vues[]": store.project(1)?.ownImages ?? [], "ordre[]": "" });
   assert.equal((await visitor().send(own)).status, 404);
   assert.match((await zoe.send("/projet/1/modifier")).body, /Refaire l'aperçu/);
-  assert.match((await visitor().send("/")).body, /src="\/apercus\/1\?v=\d+"/, "the automatic preview is back");
-  assert.deepEqual(readdirSync(shotsDir), ["1.jpg"]);
+  assert.match((await visitor().send("/")).body, /src="\/apercus\/1\/petite\?v=\d+" data-full="\/apercus\/1\?v=\d+"/, "the automatic preview is back");
+  assert.deepEqual(picturesIn(shotsDir), ["1.jpg"]);
 
   await zoe.send("/ajouter", { url: "zoe.fr/appli", title: "Appli", image: picture("deux") });
   await settle();
   assert.equal((await visitor().send(addressesOf(store, 2)[0] ?? "")).body, "converti deux");
   await zoe.send("/projet/2/retirer", {});
-  assert.deepEqual(readdirSync(shotsDir), ["1.jpg"]);
+  assert.deepEqual(picturesIn(shotsDir), ["1.jpg"]);
+});
+
+test("the list shows a small copy of each cover, which lives and dies with it", async () => {
+  const { visitor, store, shotsDir, restart } = setup();
+  const zoe = visitor();
+  await zoe.join("Zoé");
+  const small = () => readdirSync(shotsDir).filter((name) => name.endsWith(".petite.jpg"));
+  const shown = async () => {
+    const [, address = ""] = /<img src="([^"]+)" data-full/.exec((await visitor().send("/")).body) ?? [];
+    return visitor().send(address);
+  };
+  await zoe.send("/ajouter", { url: "a.fr", title: "A" });
+  await settle();
+  assert.deepEqual(small(), ["1.petite.jpg"]);
+  assert.equal((await shown()).body, "petite jpeg");
+  assert.match((await shown()).headers.get("cache-control") ?? "", /immutable/);
+
+  rmSync(join(shotsDir, "1.petite.jpg"), { maxRetries: 10 });
+  assert.equal((await shown()).body, "jpeg", "the whole picture stands in for a missing copy");
+  assert.equal((await shown()).headers.get("cache-control"), "no-cache");
+  restart();
+  await settle();
+  assert.equal((await shown()).body, "petite jpeg", "a start makes the missing copies");
+
+  await zoe.send("/projet/1/modifier", { url: "a.fr", title: "A", image: ["un", "deux"].map((content) => picture(content)) });
+  await settle();
+  assert.equal((await shown()).body, "petite converti un");
+  const [un = "", deux = ""] = store.project(1)?.ownImages ?? [];
+  await zoe.send("/projet/1/modifier", { url: "a.fr", title: "A", "vues[]": [un, deux], "ordre[]": [deux] });
+  await settle();
+  assert.equal((await shown()).body, "petite converti deux");
+  assert.equal(small().some((name) => name.includes(un)), false);
+  assert.equal((await visitor().send(`/apercus/1/${un}/petite`)).status, 404);
+  await zoe.send("/projet/1/retirer", {});
+  assert.deepEqual(readdirSync(shotsDir), []);
 });
 
 test("a project shows several pictures, in the order its author chose", async () => {
@@ -232,14 +270,14 @@ test("a project shows several pictures, in the order its author chose", async ()
   assert.deepEqual(await shown(), ["un", "deux", "trois"]);
   const slides = addressesOf(store).map((src) => ({ src, video: "" }));
   const home = (await visitor().send("/")).body;
-  assert.ok(home.includes(`<img src="${slides[0]?.src}"`), "the first one is the cover");
+  assert.ok(home.includes(` data-full="${slides[0]?.src}"`), "the first one is the cover");
   assert.ok(home.includes(`data-media="${JSON.stringify(slides).replaceAll('"', "&quot;")}"`));
 
   const [first = "", second = "", third = ""] = names();
   await zoe.send("/projet/1/modifier", { ...values, "vues[]": names(), "ordre[]": ["", third, "nouvelle", first, "../1", first], image: picture("quatre") });
   assert.deepEqual(await shown(), ["trois", "quatre", "un"]);
   assert.equal((await visitor().send(`/apercus/1/${second}`)).status, 404);
-  assert.equal(readdirSync(shotsDir).filter((name) => name.includes("image")).length, 3, "the one taken away is deleted");
+  assert.equal(picturesIn(shotsDir).filter((name) => name.includes("image")).length, 3, "the one taken away is deleted");
 
   const form = names();
   await zoe.send("/projet/1/modifier", { ...values, image: picture("cinq") });
@@ -1007,7 +1045,7 @@ test("the newest preview wins, and one of another site is not kept", async () =>
   assert.deepEqual([store.project(1)?.shotAt, store.project(1)?.media, store.pendingShots().length], [null, [], 0]);
   assert.equal((await zoe.send("/apercus/1")).status, 404);
   assert.equal((await zoe.send(addressesOf(store)[0] ?? "")).body, "converti mienne", "the picture someone chose stays");
-  assert.equal(readdirSync(shotsDir).length, 1);
+  assert.equal(picturesIn(shotsDir).length, 1);
 });
 
 test("a picture that cannot be written is said, and the project is kept", async () => {

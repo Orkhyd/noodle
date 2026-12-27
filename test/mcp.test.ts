@@ -31,6 +31,7 @@ function setup() {
       web.during();
       return web.opens ? Buffer.from(url) : null;
     },
+    shrink: async () => null,
     convert: async (image) => {
       web.during();
       return image.includes("broken") ? null : Buffer.from(`converted ${image.subarray(8)}`);

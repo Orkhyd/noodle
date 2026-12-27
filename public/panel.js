@@ -83,7 +83,7 @@ function start() {
       return screen;
     }
     const picture = make("a", "picture", { ...siteOf(card), tabIndex: -1 });
-    if (image) picture.append(make("img", "", { src: image.src, alt: `Aperçu de ${name}` }));
+    if (image) picture.append(make("img", "", { src: image.dataset.full ?? image.src, alt: `Aperçu de ${name}` }));
     else {
       const pending = card.querySelector(".shot-note");
       picture.append(make("strong", "", { textContent: name }), make("span", "", { textContent: pending?.textContent ?? "Pas d'aperçu pour ce site. Ouvre-le pour le voir." }));
@@ -170,6 +170,7 @@ function start() {
     const image = card.querySelector(".shot img");
     if (image) image.loading = "eager";
     const media = JSON.parse(card.dataset.media);
+    if (image?.dataset.full && !media.length) image.src = image.dataset.full;
     if (media.length) card.querySelector(".shot").append(carousel(media, card.querySelector(".visit").textContent));
   }
 

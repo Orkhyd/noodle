@@ -129,12 +129,12 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
   ${classic ? classicFiles(home) : html`${home ? html`<link rel="preload" href="/cooper.woff2" as="font" type="font/woff2" crossorigin>` : ""}
-  <link rel="stylesheet" href="/style.css?v=15">
+  <link rel="stylesheet" href="/style.css?v=16">
   ${home ? html`<script type="module" src="/reveal.js"></script>
   <script type="module" src="/pour.js"></script>
   ${["gl", "strand", "noodle", "wordmark", "tint", "carousel", "follow", "keys", "shuffle"].map((name) => html`<link rel="modulepreload" href="/${name}.js">`)}
   <script type="module" src="/hero.js?v=9"></script>` : ""}
-  <script type="module" src="/panel.js?v=12"></script>
+  <script type="module" src="/panel.js?v=13"></script>
   <script type="module" src="/app.js?v=7"></script>`}
   <script type="module" src="/theme.js"></script>
 </head>
@@ -169,12 +169,14 @@ function pictureOf(project: Pictured): string {
   return shotAt ? `/apercus/${id}?v=${shotAt}` : "";
 }
 
-function shot(project: Pictured): Markup {
+function shot(project: Pictured, classic = false): Markup {
   const picture = pictureOf(project);
+  const small = picture.replace(/(?=\?|$)/, "/petite");
+  const source = classic ? html`src="${picture}"` : html`src="${small}" data-full="${picture}"`;
   return html`<div class="shot tint-${project.id % 5}" ${isPending(project) ? raw(`data-pending="${project.id}"`) : ""}>
     <span class="cover" aria-hidden="true">${project.title}</span>
     ${isPending(project) ? html`<span class="shot-note">Aperçu en cours…</span>` : ""}
-    ${picture ? html`<img src="${picture}" alt="" loading="lazy" decoding="async">` : ""}
+    ${picture ? html`<img ${source} alt="" loading="lazy" decoding="async">` : ""}
   </div>`;
 }
 
@@ -213,7 +215,7 @@ function card(project: Project, now: number, options: { sticker: string; version
       ${personLink(project.author)}${others.length ? html` avec ${others.map((other, index) => html`${index ? ", " : ""}${other}`)}` : ""}, <time datetime="${new Date(project.createdAt).toISOString()}">${shortDate(project.createdAt, now)}</time>
     </p>`;
   return html`<li class="card" id="projet-${project.id}" data-kind="${kind}" data-tags="${JSON.stringify(tags)}" data-words="${words.join(" ")}" data-media="${JSON.stringify(slidesOf(project))}" ${project.ownImages.length ? "data-own" : ""}>
-    ${shot(project)}
+    ${shot(project, options.classic)}
     ${options.sticker ? html`<span class="sticker">${options.sticker}</span>` : ""}
     <h3><a class="visit" href="${project.url}" target="_blank" rel="noopener">${project.title}</a></h3>
     <p class="domain">${domainOf(project.url)}</p>

@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdirSync, renameSync } from "node:fs";
-import { readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
@@ -9,7 +9,7 @@ import { compress } from "hono/compress";
 import { deleteCookie, getCookie, getSignedCookie, setCookie, setSignedCookie } from "hono/cookie";
 import { etag } from "hono/etag";
 import { secureHeaders } from "hono/secure-headers";
-import type { Converter, Photographer, Visit, Visitor } from "./browser.ts";
+import type { Converter, Photographer, Shrinker, Visit, Visitor } from "./browser.ts";
 import { type Device, type Member, madeBy, type Project, type ProjectInput, type Store, type VersionInput } from "./db.ts";
 import { newAttempt, type SignIn } from "./google.ts";
 import { createLimit } from "./limits.ts";
@@ -82,6 +82,7 @@ export function createApp(options: {
   opens: (url: string, by?: number) => Promise<boolean | null>;
   photograph: Photographer;
   convert: Converter;
+  shrink: Shrinker;
   signIn: SignIn;
   push: Push;
   /** Public half of the key that signs the notifications. */
@@ -91,7 +92,7 @@ export function createApp(options: {
   /** Waits before trying again to reach a push service that did not answer. */
   retryAfter?: number[];
 }) {
-  const { store, visit, isKnown, opens, photograph, convert, signIn, push, pushKey, config, now = Date.now, retryAfter = [10_000, 120_000] } = options;
+  const { store, visit, isKnown, opens, photograph, convert, shrink, signIn, push, pushKey, config, now = Date.now, retryAfter = [10_000, 120_000] } = options;
   mkdirSync(config.shotsDir, { recursive: true });
 
   const cookieKey = createHmac("sha256", store.secret()).update("google").digest("hex");
@@ -100,10 +101,37 @@ export function createApp(options: {
   const shotPath = (id: number) => join(config.shotsDir, `${id}.jpg`);
   const imagePath = (id: number, name: string) => join(config.shotsDir, `${id}-${name}.jpg`);
   const mediaPath = (id: number, index: number, type: MediaInfo["type"]) => join(config.shotsDir, `${id}-${index}.${type}`);
+  const smallOf = (path: string) => path.replace(/\.jpg$/, ".petite.jpg");
+  const coverPath = (id: number) => {
+    const pictures = store.picturesOf(id);
+    const [own] = pictures?.ownImages ?? [];
+    if (own) return imagePath(id, own);
+    return pictures?.shotAt ? shotPath(id) : null;
+  };
+  let lastSmall: Promise<void> = Promise.resolve();
+  async function makeSmall(id: number): Promise<void> {
+    const path = stopped ? null : coverPath(id);
+    if (!path || existsSync(smallOf(path))) return;
+    const draft = join(config.shotsDir, `.${randomUUID()}`);
+    try {
+      const { mtimeMs } = await stat(path);
+      const image = await shrink(await readFile(path));
+      if (!image || stopped) return;
+      await writeFile(draft, image);
+      if (!stopped && coverPath(id) === path && statSync(path, { throwIfNoEntry: false })?.mtimeMs === mtimeMs) renameSync(draft, smallOf(path));
+    } finally {
+      await rm(draft, { force: true });
+    }
+  }
+  const startSmall = (id: number) => {
+    lastSmall = lastSmall.then(() => makeSmall(id)).catch((error) => {
+      if (!stopped) console.warn(`The small picture of project ${id} could not be made: ${(error as Error).message}`);
+    });
+  };
   async function removePictures(id: number, keep: string[] = []) {
     const names = (await readdir(config.shotsDir)).filter((name) => /^\d+/.exec(name)?.[0] === String(id));
     if (stopped) return;
-    const chosen = store.picturesOf(id)?.ownImages.map((name) => imagePath(id, name)) ?? [];
+    const chosen = store.picturesOf(id)?.ownImages.flatMap((name) => [imagePath(id, name), smallOf(imagePath(id, name))]) ?? [];
     const paths = names.map((name) => join(config.shotsDir, name)).filter((path) => ![...keep, ...chosen].includes(path));
     await Promise.all(paths.map((path) => rm(path, { force: true })));
   }
@@ -154,6 +182,7 @@ export function createApp(options: {
     if (stopped) return;
     if (!store.project(id)) return removePictures(id);
     store.shotDone(id, result ? now() : null, result?.media);
+    startSmall(id);
   }
   const startShot = (id: number, fresh = false) =>
     void takeShot(id, fresh).catch((error) => {
@@ -719,7 +748,8 @@ export function createApp(options: {
       for (const { draft, name } of files) renameSync(draft, imagePath(id, name));
       store.setOwnImages(id, after);
       const dropped = [...before, ...added].filter((name) => !after.includes(name));
-      await Promise.all(dropped.map((name) => rm(imagePath(id, name), { force: true }).catch(() => {})));
+      await Promise.all(dropped.flatMap((name) => [imagePath(id, name), smallOf(imagePath(id, name))]).map((path) => rm(path, { force: true }).catch(() => {})));
+      startSmall(id);
       return added.filter((name) => after.includes(name));
     } catch (error) {
       console.error(`The pictures of project ${id} could not be saved`, error);
@@ -841,6 +871,19 @@ export function createApp(options: {
   app.get("/apercus/:id{[0-9]+}", (c) => {
     const id = Number(c.req.param("id"));
     return sendShot(c, shotPath(id), "image/jpeg", store.picturesOf(id)?.shotAt);
+  });
+  async function sendSmall(c: Context<Env>, path: string, lasting: boolean) {
+    const small = smallOf(path);
+    return existsSync(small) ? sendPicture(c, small, "image/jpeg", lasting ? "public, max-age=31536000, immutable" : "no-cache") : sendPicture(c, path, "image/jpeg", "no-cache");
+  }
+  app.get("/apercus/:id{[0-9]+}/petite", (c) => {
+    const id = Number(c.req.param("id"));
+    const version = store.picturesOf(id)?.shotAt;
+    return version ? sendSmall(c, shotPath(id), c.req.query("v") === String(version)) : c.notFound();
+  });
+  app.get("/apercus/:id{[0-9]+}/:name{image[-0-9a-f]*}/petite", (c) => {
+    const [id, name] = [Number(c.req.param("id")), c.req.param("name")];
+    return store.picturesOf(id)?.ownImages.includes(name) ? sendSmall(c, imagePath(id, name), true) : c.notFound();
   });
   app.get("/apercus/:id{[0-9]+}/:name{image[-0-9a-f]*}", (c) => {
     const id = Number(c.req.param("id"));
@@ -1005,6 +1048,7 @@ export function createApp(options: {
     resume: () => {
       store.abandonShots();
       for (const project of store.pendingShots()) startShot(project.id);
+      for (const { id } of store.projects()) startSmall(id);
       for (const version of store.versionsToNotify()) startNotifying(version.id);
       for (const member of store.members()) {
         if (member.status === "accepted" && !isAdmin(member) && store.alertDevices(member.id).length) announceAcceptance(member.id);

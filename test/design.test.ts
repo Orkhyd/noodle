@@ -207,6 +207,20 @@ test("gallery and project editor", async (t) => {
     assert.equal(await page.locator(".noodle.word.large").isVisible(), true);
   });
 
+  await t.test("the noodle ends before the footer, whatever is shown", async () => {
+    for (const width of [1100, 1440, 1920]) {
+      await page.setViewportSize({ width, height: 900 });
+      await go("/");
+      for (const typed of ["", "Jardin", "zzz"]) {
+        await search.fill(typed);
+        await page.waitForTimeout(80);
+        const gap = await page.evaluate(() => document.querySelector(".foot span")!.getBoundingClientRect().top - document.querySelector('.thread.large .edge[data-part="tip"]')!.getBoundingClientRect().bottom);
+        assert.ok(gap > 8, `${gap} px left at ${width} px with "${typed}"`);
+      }
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+  });
+
   await t.test("a whole row picks its project, and focus adds no second outline", async () => {
     await go("/");
     for (const id of [2, 4]) {

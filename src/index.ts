@@ -47,6 +47,7 @@ const { app, resume, stop } = createApp({
   opens: visitor.opens,
   photograph: visitor.photograph,
   convert: visitor.convert,
+  shrink: visitor.shrink,
   signIn,
   push: createPush({ ...pushKeys, contact: env.PUBLIC_URL?.trim() || "https://example.com" }),
   pushKey: pushKeys.publicKey,

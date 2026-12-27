@@ -8,6 +8,7 @@ export type Visit = { title: string; description: string; image: Buffer; media: 
 export type Visitor = (url: string, options?: { fresh?: boolean; by?: number; patient?: boolean; starting?: () => void }) => Promise<Visit | null>;
 export type Photographer = (url: string, options: { phone: boolean; by: number }) => Promise<Buffer | null>;
 export type Converter = (image: Buffer, type: ImageType) => Promise<Buffer | null>;
+export type Shrinker = (image: Buffer) => Promise<Buffer | null>;
 
 const WIDTH = 1280;
 const HEIGHT = 800;
@@ -18,6 +19,8 @@ const IDLE_MS = 60_000;
 const MAX_PARALLEL = 2;
 const MAX_GIF = 5_000_000;
 const MAX_OWN_HEIGHT = 1600;
+const WHOLE = `max-width: ${WIDTH}px; max-height: ${MAX_OWN_HEIGHT}px`;
+const SMALL = "width: 320px; height: 200px; object-fit: cover; object-position: 50% 0";
 const MAX_PIXELS = 50_000_000;
 const MAX_WAITING = 100;
 const FAILED_FOR = 30_000;
@@ -41,6 +44,7 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
   opens: (url: string, by?: number) => Promise<boolean | null>;
   photograph: Photographer;
   convert: Converter;
+  shrink: Shrinker;
   close: () => Promise<void>;
 } {
   let browser: Promise<Browser> | undefined;
@@ -196,7 +200,7 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
     idleTimer.unref();
   }
 
-  async function redraw(image: Buffer, type: ImageType): Promise<Buffer | null> {
+  async function redraw(image: Buffer, type: ImageType, size: string): Promise<Buffer | null> {
     let context: BrowserContext | undefined;
     let deadline: NodeJS.Timeout | undefined;
     try {
@@ -204,7 +208,6 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
       context = mine;
       deadline = setTimeout(() => void mine.close().catch(() => {}), 20_000);
       const page = await mine.newPage();
-      const size = `max-width: ${WIDTH}px; max-height: ${MAX_OWN_HEIGHT}px`;
       await page.setContent(`<body style="margin: 0"><img hidden src="data:${type};base64,${image.toString("base64")}">`, { timeout: 15_000 });
       const picture = page.locator("img");
       const pixels = await picture.evaluate((node: HTMLImageElement) => node.naturalWidth * node.naturalHeight);
@@ -223,10 +226,10 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
     }
   }
 
-  function convert(image: Buffer, type: ImageType): Promise<Buffer | null> {
+  function redrawInTurn(image: Buffer, type: ImageType, size: string): Promise<Buffer | null> {
     clearTimeout(idleTimer);
     converting++;
-    const converted = lastConversion.then(() => redraw(image, type)).finally(() => {
+    const converted = lastConversion.then(() => redraw(image, type, size)).finally(() => {
       converting--;
       closeWhenIdle();
     });
@@ -267,7 +270,8 @@ export function createVisitor(options: { channel?: string; executablePath?: stri
     async photograph(url, { phone, by }) {
       return queue.isFull() ? null : queued(url, by, snap, { view: phone ? PHONE : COMPUTER });
     },
-    convert,
+    convert: (image, type) => redrawInTurn(image, type, WHOLE),
+    shrink: (image) => redrawInTurn(image, "image/jpeg", SMALL),
     async close() {
       clearTimeout(idleTimer);
       await closeBrowser();

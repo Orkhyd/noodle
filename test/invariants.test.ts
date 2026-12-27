@@ -80,6 +80,7 @@ test("a new address that changes something is closed to people who may not use i
     opens: async () => false,
     photograph: async () => null,
     convert: async () => null,
+    shrink: async () => null,
     signIn: { address: ({ state }) => `https://google.test/?state=${state}`, identify: async ({ code }) => ({ googleId: code, email: `${code}@exemple.fr`, name: code, familyName: "" }) },
     push: async () => "sent",
     pushKey: "key",
