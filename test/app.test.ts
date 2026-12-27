@@ -432,7 +432,7 @@ test("after an update, nobody keeps the old style or the old scripts", async () 
 
 test("every page says where to contribute", async () => {
   const { visitor } = setup();
-  for (const path of ["/", "/connexion", "/nulle-part"]) assert.match((await visitor().send(path)).body, /<footer[^>]*>Des trucs à changer\u00a0\? <a href="https:\/\/github\.com\/Orkhyd\/noodle"/, path);
+  for (const path of ["/", "/connexion", "/nulle-part"]) assert.match((await visitor().send(path)).body, /<footer[^>]*><span>Des trucs à changer\u00a0\? <a href="https:\/\/github\.com\/Orkhyd\/noodle"/, path);
 });
 
 test("anyone can choose the theme, and every page keeps it", async () => {
@@ -458,6 +458,20 @@ test("anyone can choose the theme, and every page keeps it", async () => {
   const back = async (referer: string) => (await lea.send("/theme", { theme: "dark" }, { referer })).location;
   assert.equal(await back("http://localhost/ia?a=1"), "http://localhost/ia?a=1");
   for (const other of ["https://pirate.fr/", "http://localhost.pirate.fr/", "https://localhost/", "ftp://localhost/", "//pirate.fr", ""]) assert.equal(await back(other), "/", other);
+});
+
+test("anyone can go back to the old design and return", async () => {
+  const { visitor } = setup();
+  const lea = visitor();
+  const wears = async (path: string) => /href="(\/classic)?\/style\.css/.exec((await lea.send(path)).body)?.[1] ?? "new";
+  assert.equal(await wears("/"), "new");
+  assert.equal((await lea.send("/allure", { allure: "ancienne" }, { referer: "http://localhost/ia" })).location, "http://localhost/ia");
+  for (const path of ["/", "/connexion", "/nulle-part"]) assert.equal(await wears(path), "/classic", path);
+  assert.match((await lea.send("/")).body, /Nouveau thème/);
+  await lea.send("/allure", { allure: "nouille" });
+  assert.equal(await wears("/"), "new");
+  await lea.send("/allure", { allure: '"><script>' });
+  assert.equal(await wears("/"), "new");
 });
 
 test("a picture that cannot be used is explained, and nothing is added", async () => {

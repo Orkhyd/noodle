@@ -91,8 +91,17 @@ const hero = html`<div class="hero">
   <button class="bowl" type="button" aria-label="Lancer le bol" hidden></button>
 </div>`;
 
-export function layout(site: Site, viewer: Viewer, page: { title?: string; path: string; theme: Theme; body: Markup }): Markup {
+const classicFiles = (home: boolean) => html`<link rel="stylesheet" href="/classic/style.css?v=1">
+  ${home ? html`<script type="module" src="/classic/hero.js?v=1"></script>` : ""}
+  <script type="module" src="/classic/panel.js?v=1"></script>
+  <script type="module" src="/classic/app.js?v=1"></script>`;
+
+const lookSwitch = (classic: boolean) => html`<form class="look" method="post" action="/allure"><button name="allure" value="${classic ? "nouille" : "ancienne"}">${classic ? "Nouveau thème" : "Ancien thème"}</button></form>`;
+
+export function layout(site: Site, viewer: Viewer, page: { title?: string; path: string; theme: Theme; classic?: boolean; body: Markup }): Markup {
   const home = page.path === "/";
+  const { classic = false } = page;
+  const [paper, night] = classic ? ["#ffffff", "#121214"] : ["#fff1d6", "#271d17"];
   const className = site.className ? html`<span class="class-name">${site.className}</span>` : "";
   const here = (path: string) => (path === page.path ? raw(' aria-current="page"') : "");
   const wornIn = (scheme: Theme) => (page.theme === "auto" ? `(prefers-color-scheme: ${scheme})` : page.theme === scheme ? "all" : "not all");
@@ -103,8 +112,8 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <meta name="color-scheme" content="${page.theme === "auto" ? "light dark" : page.theme}">
-  <meta name="theme-color" media="${wornIn("light")}" content="#fff1d6">
-  <meta name="theme-color" media="${wornIn("dark")}" content="#271d17">
+  <meta name="theme-color" media="${wornIn("light")}" content="${paper}">
+  <meta name="theme-color" media="${wornIn("dark")}" content="${night}">
   <meta name="theme-color" content="#f58021">
   <meta property="og:site_name" content="${site.name}">
   <meta property="og:title" content="Pose ton projet, teste ceux de la classe">
@@ -119,13 +128,13 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   <link rel="apple-touch-icon" href="/icon-192.png?v=3">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
-  ${home ? html`<link rel="preload" href="/cooper.woff2" as="font" type="font/woff2" crossorigin>` : ""}
-  <link rel="stylesheet" href="/style.css?v=12">
+  ${classic ? classicFiles(home) : html`${home ? html`<link rel="preload" href="/cooper.woff2" as="font" type="font/woff2" crossorigin>` : ""}
+  <link rel="stylesheet" href="/style.css?v=13">
   ${home ? html`<script type="module" src="/pour.js"></script>
   ${["gl", "strand", "noodle", "wordmark", "tint", "carousel", "follow", "keys", "shuffle"].map((name) => html`<link rel="modulepreload" href="/${name}.js">`)}
   <script type="module" src="/hero.js?v=8"></script>` : ""}
   <script type="module" src="/panel.js?v=11"></script>
-  <script type="module" src="/app.js?v=6"></script>
+  <script type="module" src="/app.js?v=6"></script>`}
   <script type="module" src="/theme.js"></script>
 </head>
 <body>
@@ -141,7 +150,7 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
     ${home ? html`<a class="brand" href="/" aria-label="${site.name}">${wordmark}</a>${className}` : ""}
   </header>
   <main id="main">${page.body}</main>
-  <footer class="foot">Des trucs à changer\u00a0? <a href="https://github.com/Orkhyd/noodle" target="_blank" rel="noopener">Contribue sur GitHub</a></footer>
+  <footer class="foot"><span>Des trucs à changer\u00a0? <a href="https://github.com/Orkhyd/noodle" target="_blank" rel="noopener">Contribue sur GitHub</a></span>${lookSwitch(classic)}</footer>
 </body>
 </html>`;
 }
@@ -192,24 +201,26 @@ function versionLine(version: Version, now: number): Markup {
 
 const personLink = (name: string) => html`<a href="/?q=${encodeURIComponent(name)}" data-search="${name}">${name}</a>`;
 
-function card(project: Project, now: number, options: { sticker: string; versions: Version[]; canEdit: boolean; mine: boolean }): Markup {
+function card(project: Project, now: number, options: { sticker: string; versions: Version[]; canEdit: boolean; mine: boolean; classic: boolean }): Markup {
   const [latest, ...older] = options.versions;
   const kind = kindOf(project.url);
   const bare = !pictureOf(project) && !isPending(project);
   const tags = tagsOf(project);
   const others = [...project.coauthors.map(({ name }) => personLink(name)), ...(project.partners ? [html`${project.partners}`] : [])];
   const words = [project.title, ...tags, project.description, project.details, project.author, ...project.coauthors.map(({ name }) => name), project.partners, project.madeWith, domainOf(project.url)];
+  const meta = html`<p class="meta">
+      ${personLink(project.author)}${others.length ? html` avec ${others.map((other, index) => html`${index ? ", " : ""}${other}`)}` : ""}, <time datetime="${new Date(project.createdAt).toISOString()}">${shortDate(project.createdAt, now)}</time>
+    </p>`;
   return html`<li class="card" id="projet-${project.id}" data-kind="${kind}" data-tags="${JSON.stringify(tags)}" data-words="${words.join(" ")}" data-media="${JSON.stringify(slidesOf(project))}" ${project.ownImages.length ? "data-own" : ""}>
     ${shot(project)}
     ${options.sticker ? html`<span class="sticker">${options.sticker}</span>` : ""}
     <h3><a class="visit" href="${project.url}" target="_blank" rel="noopener">${project.title}</a></h3>
     <p class="domain">${domainOf(project.url)}</p>
-    <p class="meta">
-      ${personLink(project.author)}${others.length ? html` avec ${others.map((other, index) => html`${index ? ", " : ""}${other}`)}` : ""}, <time datetime="${new Date(project.createdAt).toISOString()}">${shortDate(project.createdAt, now)}</time>
-    </p>
+    ${options.classic ? "" : meta}
     ${project.description ? html`<p class="description">${project.description}</p>` : ""}
     ${project.details ? detailsOf(project.details) : ""}
     ${tags.length ? html`<p class="tags">${tags.map((tag) => html`<a href="/?tag=${encodeURIComponent(tag)}" data-tag="${tag}">${tag}</a>`)}</p>` : ""}
+    ${options.classic ? meta : ""}
     ${
       project.madeWith || project.codeUrl || options.canEdit
         ? html`<p class="extras">
@@ -248,8 +259,9 @@ export function gallery(options: {
   lastVisit: number | null;
   invitations: Project[];
   notice?: string;
+  classic?: boolean;
 }): Markup {
-  const { projects, versions, pushKey, session, now, lastVisit, invitations, notice } = options;
+  const { projects, versions, pushKey, session, now, lastVisit, invitations, notice, classic = false } = options;
   if (projects.length === 0) {
     return html`<section class="empty">
       <h1>Aucun projet pour l'instant.</h1>
@@ -279,9 +291,7 @@ export function gallery(options: {
   const tags = countTags(projects.map(tagsOf));
 
   return html`
-    ${hero}
-    <div class="board">
-    <div class="list">
+    ${classic ? "" : html`${hero}${raw('<div class="board"><div class="list">')}`}
     ${notice ? html`<p class="notice" role="status">${notice}</p>` : ""}
     ${invitations.map(
       (project) => html`<section class="invitation" aria-label="Invitation">
@@ -292,13 +302,13 @@ export function gallery(options: {
         </div>
       </section>`,
     )}
-    <h2 class="tally">
+    ${raw(classic ? "<h1" : "<h2")} class="tally">
       <span class="gallery-title">Projets de la classe</span>
       <span role="status" aria-atomic="true">
         <span class="total">${projects.length}</span>
         <span class="results"></span>
       </span>
-    </h2>
+    ${raw(classic ? "</h1>" : "</h2>")}
     ${
       news.length > 0 && lastVisit !== null
         ? html`<p class="news">${news.map(([count, one, many], index) => html`${index ? " et " : ""}<mark>${plural(count, one, many)}</mark>`)} ${since(lastVisit, now)}</p>`
@@ -330,6 +340,7 @@ export function gallery(options: {
         <ul class="cards">
           ${items.map((project) =>
             card(project, now, {
+              classic,
               versions: versionsOf.get(project.id) ?? [],
               sticker: isNew(project) ? "Nouveau" : isUpdated(project) ? versionLabel(versionsOf.get(project.id)?.[0]?.name ?? "") : "",
               canEdit: !!session && (session.admin || madeBy(project, session.id)),
@@ -339,9 +350,9 @@ export function gallery(options: {
         </ul>
       </section>`,
     )}
-    </div>
+    ${classic ? "" : raw("</div>")}
     <aside id="panel" aria-label="Projet sélectionné" data-push-key="${pushKey}"></aside>
-    </div>`;
+    ${classic ? "" : raw("</div>")}`;
 }
 
 export function signInPage({ next, error }: { next: string; error?: string }): Markup {

@@ -68,7 +68,7 @@ test("previews show the still version of a site", () => {
 });
 
 test("a new address that changes something is closed to people who may not use it", async () => {
-  const OPEN = ["/quitter", "/theme", "/abonnements", "/abonnements/liste", "/oauth/inscription", "/oauth/jeton"];
+  const OPEN = ["/quitter", "/theme", "/allure", "/abonnements", "/abonnements/liste", "/oauth/inscription", "/oauth/jeton"];
   const FOR_PEOPLE_WHO_WAIT = ["/connexion/alertes"];
   const PUBLIC_PROJECT_PAGES = ["GET /projet/1/etat"];
   const shotsDir = mkdtempSync(join(tmpdir(), "noodle-"));
@@ -139,7 +139,7 @@ test("pages only use what the content security policy lets through", () => {
     [/url\(["']?(https?:)?\/\/|@import/i, "nothing is loaded from other sites. Put the file in public/."],
     [/\.(inner|outer)HTML|insertAdjacentHTML|document\.write/, "text typed by classmates would run as code. Use textContent or append."],
   ];
-  for (const file of ["src/views.ts", ...filesIn("public", ".js"), ...filesIn("public", ".css")]) {
+  for (const file of ["src/views.ts", ...["public", "public/classic"].flatMap((folder) => [...filesIn(folder, ".js"), ...filesIn(folder, ".css")])]) {
     for (const [pattern, fix] of forbidden) assert.doesNotMatch(read(file), pattern, `${file}: ${fix}`);
   }
 });

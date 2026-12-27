@@ -349,6 +349,7 @@ export function createApp(options: {
   const sessionOf = async (c: Context) => hashOf((await getSignedCookie(c, cookieKey, "session", onlyHere(c))) || "");
   const holderOf = (c: Context<Env>) => store.memberOfSession(c.get("ticket"), now() - YEAR * 1000);
   const isStillIn = (c: Context<Env>) => mayUse(holderOf(c)?.id ?? 0);
+  const isClassic = (c: Context) => getCookie(c, "allure") === "ancienne";
   const wornBy = (c: Context) => themeOf(getCookie(c, "theme"));
   const page = (c: Context<Env>, title: string, body: Parameters<typeof layout>[2]["body"], status: 200 | 400 | 404 | 413 | 429 | 503 = 200) => {
     c.header("Cache-Control", "no-store");
@@ -356,7 +357,7 @@ export function createApp(options: {
       layout(
         { name: config.siteName, className: config.className, url: config.siteUrl },
         { person: c.get("person"), session: c.get("session"), waiting: c.get("session")?.admin ? store.countWaiting() : 0 },
-        { title, path: c.req.path, theme: wornBy(c), body },
+        { title, path: c.req.path, theme: wornBy(c), classic: isClassic(c), body },
       ),
       status,
     );
@@ -535,6 +536,7 @@ export function createApp(options: {
       c,
       "",
       gallery({
+        classic: isClassic(c),
         projects: store.projects(),
         versions: store.versions(),
         pushKey,
@@ -547,11 +549,22 @@ export function createApp(options: {
     );
   });
 
+  const goBack = (c: Context) => {
+    const from = c.req.header("referer") ?? "";
+    return c.redirect(URL.canParse(from) && new URL(from).origin === originOf(c) ? from : "/", 303);
+  };
+
   app.post("/theme", async (c) => {
     const { theme } = await c.req.parseBody();
-    const from = c.req.header("referer") ?? "";
     setCookie(c, "theme", themeOf(theme), { ...cookieOptions(c), httpOnly: false });
-    return c.redirect(URL.canParse(from) && new URL(from).origin === originOf(c) ? from : "/", 303);
+    return goBack(c);
+  });
+
+  app.post("/allure", async (c) => {
+    const { allure } = await c.req.parseBody();
+    if (allure === "ancienne") setCookie(c, "allure", allure, cookieOptions(c));
+    else deleteCookie(c, "allure", { path: "/", secure: isHttps(c) });
+    return goBack(c);
   });
 
   // --- Joining -----------------------------------------------------------------------------------

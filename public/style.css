@@ -271,6 +271,10 @@ html:has(.hero) { overflow-x: clip; background: var(--bg); }
 }
 
 .foot { margin-top: 64px; color: var(--muted); font-size: 0.9rem; }
+.foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 20px; }
+.look { margin-left: auto; }
+.look button { padding: 10px 0; border: 0; background: none; color: inherit; font-size: 0.72rem; font-weight: 400; cursor: pointer; }
+.look button:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 .foot a { display: inline-block; padding: 10px 0; font-weight: 500; white-space: nowrap; }
 .foot a:hover { color: var(--ink); }
 .foot a::after { content: ""; display: inline-block; width: 1.15em; height: 1.15em; margin-left: 0.4em; background: currentColor; mask: var(--github) center / contain no-repeat; vertical-align: -0.2em; }
