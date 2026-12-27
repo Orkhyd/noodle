@@ -165,8 +165,20 @@ test("the bars of a phone take the colour of the page", async () => {
 
 test("the bowl can leave the logo", () => {
   for (const part of ["bowl", "noodles"]) {
-    assert.match(read("public/favicon.svg"), new RegExp(`<g id="${part}"><path `), `public/favicon.svg: keep the group "${part}" of assets/icon.svg. public/hero.js draws it, and public/soup.js looks for it when someone taps the logo five times.`);
+    assert.match(read("public/favicon.svg"), new RegExp(`<g id="${part}"><path `), `public/favicon.svg: keep the group "${part}" of assets/icon.svg. public/hero.js draws it, and public/night-shift.js looks for it when someone taps the logo five times.`);
   }
+});
+
+test("the page and the server ask for the installed three.js", () => {
+  const { version } = JSON.parse(read("node_modules/three/package.json"));
+  assert.ok(read("public/ramen.js").includes(`"/three/${version}/three.module.min.js"`), `public/ramen.js: import /three/${version}/three.module.min.js. Browsers keep these files for a year, so the address must carry the version.`);
+  assert.ok(read("src/app.ts").includes(`const THREE = "${version}";`), `src/app.ts: THREE must be ${version}, the version in node_modules.`);
+});
+
+test("scripts and styles agree on where the phone layout starts", () => {
+  const widths = ["public/strand.js", "public/ramen.js"].map((file) => /matchMedia\("\(max-width: (\d+)px\)"\)/.exec(read(file))?.[1]);
+  assert.equal(widths[0], widths[1], "public/ramen.js and public/strand.js must use the same width.");
+  assert.ok(read("public/style.css").includes(`@media (min-width: ${widths[0]}.02px)`), "public/style.css must use the width of public/strand.js, or the noodle is drawn for the other layout.");
 });
 
 test("a link to the site shows a card on Discord", () => {

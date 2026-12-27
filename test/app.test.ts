@@ -1233,6 +1233,6 @@ test("a project updated since the previous visit is marked with its version", as
   assert.match(page, /<mark>1 mis à jour<\/mark> depuis le 22 décembre/);
   assert.match(page, /class="sticker">Version 2\.0</);
   await zoe.send("/ajouter", { url: "b.fr", title: "B" });
-  assert.match((await tom.send("/")).body, /dont <mark>1 nouveau<\/mark> et <mark>1 mis à jour<\/mark>/);
+  assert.match((await tom.send("/")).body, /<mark>1 nouveau<\/mark> et <mark>1 mis à jour<\/mark>/);
   assert.doesNotMatch((await visitor().send("/")).body, /class="sticker"/, "nothing is marked on a first visit");
 });

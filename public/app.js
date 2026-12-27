@@ -24,6 +24,10 @@ if (search) {
     search.placeholder = search.clientWidth < 215 ? "Rechercher" : "Projet, prénom ou outil";
   }).observe(filters);
 
+  new IntersectionObserver(([{ intersectionRatio, boundingClientRect }]) => {
+    filters.classList.toggle("stuck", intersectionRatio < 1 && boundingClientRect.top < 1);
+  }, { threshold: [0.99, 1], rootMargin: "-1px 0px 0px" }).observe(filters);
+
   function closeTags(focus = false) {
     if (toggle?.ariaExpanded !== "true") return;
     toggle.ariaExpanded = "false";
@@ -100,7 +104,7 @@ if (search) {
     tag = link.dataset.tag ?? "";
     apply();
     if (!event.detail) search.focus({ preventScroll: true });
-    scrollTo(0, 0);
+    if (scrollY > innerHeight / 2) $(".tally").scrollIntoView();
   });
   $("#clear").addEventListener("click", () => {
     search.value = "";

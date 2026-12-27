@@ -135,3 +135,12 @@ brand.addEventListener("click", async (event) => {
 });
 
 play();
+
+const later = window.requestIdleCallback ?? setTimeout;
+function serve() {
+  later(() => import("/ramen.js").catch(() => document.querySelector(".hero")?.classList.add("flat")));
+}
+if (document.querySelector(".hero")) {
+  if (document.readyState === "complete") serve();
+  else addEventListener("load", serve, { once: true });
+}

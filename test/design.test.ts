@@ -16,7 +16,7 @@ const projects: Project[] = ["Atlas", "Studio", "Piano", "Jardin"].map((title, i
 }));
 
 test("gallery and project editor", async (t) => {
-  const executablePath = process.env.CHROMIUM_PATH;
+  const executablePath = process.env.CHROMIUM_PATH ?? ["/usr/bin/chromium"].find(existsSync);
   const channel = executablePath || existsSync(chromium.executablePath()) ? undefined : process.env.BROWSER_CHANNEL ?? (process.platform === "win32" ? "msedge" : "chrome");
   const browser = await chromium.launch({ executablePath, channel });
   t.after(() => browser.close());
@@ -38,7 +38,8 @@ test("gallery and project editor", async (t) => {
       return route.fulfill({ contentType: "text/html", body: String(await layout(site, viewer, { path, theme: "auto", body })) });
     }
     if (path === "/fonts/archivo.woff2") return route.fulfill({ path: "node_modules/@fontsource-variable/archivo/files/archivo-latin-standard-normal.woff2" });
-    if (/^\/[\w.-]+\.(js|css|svg)$/.test(path)) return route.fulfill({ path: `public${path}` });
+    if (path.startsWith("/three/")) return route.fulfill({ path: `node_modules/three/build/${path.split("/").at(-1)}` });
+    if (/^\/[\w.-]+\.(js|css|svg|woff2)$/.test(path)) return route.fulfill({ path: `public${path}` });
     return route.abort();
   });
 
@@ -137,7 +138,7 @@ test("gallery and project editor", async (t) => {
     await search.fill("Atlas");
     await search.clear();
     await page.reload();
-    assert.equal(await page.locator(".about h2").innerText(), "Atlas");
+    assert.equal(await page.locator("#panel h2").innerText(), "Atlas");
     await page.locator("#projet-2 > .meta a").click();
     assert.equal(await search.inputValue(), "Lou");
     assert.equal(await page.locator(".card:visible").count(), 3);
@@ -153,10 +154,10 @@ test("gallery and project editor", async (t) => {
     await page.keyboard.press("Tab");
     assert.deepEqual(await current.allTextContents(), ["Studio"]);
     await row(2).press("Enter");
-    assert.equal(await page.locator(".about h2:focus").count(), 1);
+    assert.equal(await page.locator("#panel h2:focus").count(), 1);
     for (let i = 0; i < 6 && !(await page.locator(".follow:focus").count()); i++) await page.keyboard.press("Tab");
     assert.equal(await page.locator(".follow:focus").count(), 1);
-    assert.equal(await page.locator(".about h2").innerText(), "Studio");
+    assert.equal(await page.locator("#panel h2").innerText(), "Studio");
     assert.equal(await action.evaluate((el) => el.getBoundingClientRect().top), y);
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#projet-2 .visit:focus").count(), 1);
@@ -164,30 +165,71 @@ test("gallery and project editor", async (t) => {
     assert.deepEqual(await current.allTextContents(), ["Studio"]);
   });
 
-  await t.test("phones start collapsed, keep the next title visible and respect links", async () => {
-    await page.setViewportSize({ width: 390, height: 844 });
+  await t.test("the noodle follows the list, whatever is filtered or chosen", async () => {
     await go("/");
-    assert.equal(await current.count(), 0);
-    await page.locator(".brand").tap();
-    assert.equal(await page.locator(".masthead svg").isVisible(), true);
-    assert.equal(await page.locator("dialog").count(), 0);
-    assert.equal(await current.count(), 0);
-    await page.locator(".filter-toggle").tap();
-    await page.locator('[data-tag-filter="musique"]').tap();
-    assert.equal(await page.locator(".active-tag").innerText(), "musique");
+    const gap = () => page.evaluate(() => {
+      const strand = document.querySelector<SVGPathElement>('.noodle.large .body[data-part="line"]');
+      const shot = document.querySelector(".card.selected .shot");
+      if (!strand || !shot) return Infinity;
+      const [svg, box] = [strand.ownerSVGElement!.getBoundingClientRect(), shot.getBoundingClientRect()];
+      const scale = svg.width / 1440;
+      const y = (box.top + box.height / 2 - svg.top) / scale;
+      const dots = [...(strand.getAttribute("d") ?? "").matchAll(/L([\d.-]+) ([\d.-]+)/g)].map(([, x, at]) => [Number(x), Number(at)] as const);
+      const beside = dots.reduce((best, dot) => (Math.abs(dot[1] - y) < Math.abs(best[1] - y) ? dot : best), dots[0]!);
+      return Math.abs(beside[1] - y) > 8 ? Infinity : box.left - (beside[0] * scale + svg.left);
+    });
+    for (const id of [1, 3, 4]) {
+      await row(id).click();
+      const left = await gap();
+      assert.ok(left > 0 && left < 40, `project ${id}: the noodle is ${left} px left of its picture`);
+    }
+    await search.fill("Studio");
+    await page.waitForTimeout(100);
+    assert.ok((await gap()) < 40);
+    await search.fill("zzz");
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator(".glow").isVisible(), false);
+    assert.equal(await page.locator(".noodle.large").isVisible(), true);
+  });
+
+  await t.test("the bowl appears once drawn, and its flat drawing replaces it without 3D", async () => {
+    await go("/");
+    await page.waitForFunction(() => document.querySelector(".hero.flat, .bowl:not([hidden])"));
+    await page.route("**/three/**", (route) => route.abort());
+    await go("/");
+    await page.waitForSelector(".hero.flat .flat-bowl");
+    assert.equal(await page.locator(".bowl").isVisible(), false);
+    await page.unroute("**/three/**");
+  });
+
+  await t.test("phones show whole cards: the one in view is active, the rest opens on demand", async () => {
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await go("/");
+      assert.equal(await page.locator("#panel").isVisible(), false);
+      assert.deepEqual(await page.locator(".card.active .visit").allTextContents(), ["Atlas"]);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      for (const button of await page.locator(".gestures > *, .filter-toggle, .top-actions .button").all()) {
+        assert.ok(((await button.boundingBox())?.height ?? 0) >= 42);
+      }
+      await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+      await page.waitForFunction(() => document.querySelector(".card.active .visit")?.textContent === "Jardin");
+    }
+    const card = page.locator("#projet-2");
+    assert.equal(await card.locator(".details").isVisible(), false);
+    await card.locator(".more").tap();
+    assert.equal(await card.locator(".details").isVisible(), true);
+    await card.locator(".tags a").tap();
+    assert.equal(await page.locator(".active-tag").innerText(), "outil");
+    assert.equal(await page.locator(".card:visible").count(), 3);
     await page.locator(".active-tag").tap();
-    await row(2).tap();
-    await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
-    await row(3).tap();
-    const title = await row(3).evaluate((el) => el.getBoundingClientRect().top);
-    assert.ok(title > await page.locator(".filters").evaluate((el) => el.getBoundingClientRect().bottom) && title < 844);
-    await page.reload();
-    assert.equal(await row(3).getAttribute("aria-expanded"), "true");
-    await row(1).tap();
-    assert.equal(await page.locator("#panel .details").count(), 0);
-    await row(1).tap();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForSelector(".card.selected");
+    assert.equal(await page.locator(".gestures").count(), 0);
+    assert.equal(await page.locator("#panel .follow").count(), 1);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForSelector(".gestures");
     assert.equal(await current.count(), 0);
-    assert.equal(new URL(page.url()).hash, "");
   });
 
   await t.test("short form, link to an optional field and validation focus", async () => {

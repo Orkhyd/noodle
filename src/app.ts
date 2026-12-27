@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { compress } from "hono/compress";
 import { deleteCookie, getCookie, getSignedCookie, setCookie, setSignedCookie } from "hono/cookie";
 import { etag } from "hono/etag";
 import { secureHeaders } from "hono/secure-headers";
@@ -35,6 +36,7 @@ const YEAR = 365 * 24 * 3600;
 const VISIT_GAP = 30 * 60_000;
 const TEN_MINUTES = 600;
 const MAX_NEXT = 2700;
+const THREE = "0.180.0";
 const MAX_BODY = 32 * 1024;
 const MAX_IMAGE = 8 * 1024 * 1024;
 const MAX_SENT = 24 * 1024 * 1024;
@@ -388,7 +390,16 @@ export function createApp(options: {
   );
 
   app.get("/:file{.+\\.(css|js|png|svg)}", etag());
-  app.get("*", serveStatic({ root: "./public", onFound: (_path, c) => c.header("Cache-Control", "no-cache") }));
+  app.get("*", serveStatic({ root: "./public", onFound: (path, c) => c.header("Cache-Control", path.endsWith(".woff2") ? "public, max-age=604800" : "no-cache") }));
+  app.get(
+    `/three/${THREE}/:file{three\\.(module|core)\\.min\\.js}`,
+    compress(),
+    serveStatic({
+      root: "./node_modules/three/build",
+      rewriteRequestPath: (path) => path.slice(path.lastIndexOf("/")),
+      onFound: (_path, c) => c.header("Cache-Control", "public, max-age=31536000, immutable"),
+    }),
+  );
   app.get(
     "/fonts/archivo.woff2",
     serveStatic({
@@ -406,8 +417,8 @@ export function createApp(options: {
         lang: "fr",
         start_url: "/",
         display: "standalone",
-        background_color: "#121214",
-        theme_color: "#121214",
+        background_color: "#17130e",
+        theme_color: "#17130e",
         icons: [
           { src: "/icon-192.png?v=3", sizes: "192x192", type: "image/png" },
           { src: "/icon-512.png?v=3", sizes: "512x512", type: "image/png" },

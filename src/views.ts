@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { html, raw } from "hono/html";
 import { STRIPE } from "../public/bowl.js";
+import { LEAD, noodle } from "../public/noodle.js";
 import { letters } from "../public/wordmark.js";
 import { periodOf, shortDate, since } from "./dates.ts";
 import { type Connection, type Member, madeBy, type Project, type ProjectInput, type Version, type VersionInput } from "./db.ts";
@@ -56,6 +57,38 @@ const wordmark = html`<svg viewBox="10 -2 944 269" fill="currentColor" aria-hidd
   </g>`)}
 </svg>`;
 
+function drawing(kind: "large" | "small"): Markup {
+  const { width, height, pieces, tail, strand } = noodle(kind);
+  const stroke = (name: string, { d, after }: { d: string; after: number }, part = "") =>
+    html`<path class="${name}" d="${d}" stroke-dashoffset="${after}"${part ? raw(` data-part="${part}"`) : ""}/>`;
+  const { line, shine, tip } = strand({ stops: [] });
+  const ends = (name: string) => html`${stroke(`${name} round`, { d: tip, after: tail.tip }, "tip")}${stroke(name, { d: line, after: tail.line }, "line")}`;
+  const flat = (name: string) => pieces.map((piece) => stroke(piece.round ? `${name} round` : name, piece.line));
+  const area = raw(`x="${-LEAD}" y="-20" width="${2 * LEAD + width}" height="${height + 60}"`);
+  return html`<svg class="noodle ${kind}" viewBox="0 0 ${width} ${height}" aria-hidden="true">
+    <mask id="dough-${kind}" maskUnits="userSpaceOnUse" ${area}>${flat("dough")}</mask>
+    <g class="ground">${flat("ground-line")}${ends("ground-line")}</g>
+    <g mask="url(#dough-${kind})">
+      ${pieces.map((piece) => {
+        const cap = piece.round ? " round" : "";
+        return html`${stroke(`shade${cap}`, piece.shade)}${stroke(`edge${cap}`, piece.line)}${stroke(`body${cap}`, piece.line)}${stroke(`shine${cap}`, piece.shine)}`;
+      })}
+      ${stroke("shade", tail.shade)}
+    </g>
+    ${ends("edge")}${ends("body")}${stroke("shine round", { d: shine, after: tail.shine }, "shine")}
+  </svg>`;
+}
+const drawings = [drawing("large"), drawing("small")];
+
+const hero = html`<div class="hero">
+  ${drawings}
+  <h1><span>Régale-toi de</span> <span>ce qu’on a cook</span></h1>
+  <svg class="sparks" viewBox="0 0 80 70" aria-hidden="true"><path d="M22 60L2 50M42 40L30 20M68 30L67 8"/></svg>
+  <svg class="flat-bowl" viewBox="54 56 104 80" aria-hidden="true"><path d="M58.8 131C52.5 109.6 61.7 92 74.8 84L70.6 77.2L110.6 63.1L111.6 71C127 69.2 145 77 153.5 97.7C124 114.4 92.3 125.5 58.8 131Z"/><path class="stripe" d="${STRIPE}"/></svg>
+  <canvas aria-hidden="true"></canvas>
+  <button class="bowl" type="button" aria-label="Lancer le bol" hidden></button>
+</div>`;
+
 export function layout(site: Site, viewer: Viewer, page: { title?: string; path: string; theme: Theme; body: Markup }): Markup {
   const home = page.path === "/";
   const className = site.className ? html`<span class="class-name">${site.className}</span>` : "";
@@ -68,8 +101,8 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <meta name="color-scheme" content="${page.theme === "auto" ? "light dark" : page.theme}">
-  <meta name="theme-color" media="${wornIn("light")}" content="#ffffff">
-  <meta name="theme-color" media="${wornIn("dark")}" content="#121214">
+  <meta name="theme-color" media="${wornIn("light")}" content="#fff1d6">
+  <meta name="theme-color" media="${wornIn("dark")}" content="#17130e">
   <meta name="theme-color" content="#f58021">
   <meta property="og:site_name" content="${site.name}">
   <meta property="og:title" content="Pose ton projet, teste ceux de la classe">
@@ -84,10 +117,11 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   <link rel="apple-touch-icon" href="/icon-192.png?v=3">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/style.css?v=6">
-  ${home ? html`<script type="module" src="/hero.js?v=5"></script>` : ""}
-  <script type="module" src="/panel.js?v=4"></script>
-  <script type="module" src="/app.js?v=4"></script>
+  ${home ? html`<link rel="preload" href="/cooper.woff2" as="font" type="font/woff2" crossorigin>` : ""}
+  <link rel="stylesheet" href="/style.css?v=7">
+  ${home ? html`<script type="module" src="/hero.js?v=6"></script>` : ""}
+  <script type="module" src="/panel.js?v=5"></script>
+  <script type="module" src="/app.js?v=5"></script>
   <script type="module" src="/theme.js"></script>
 </head>
 <body>
@@ -166,12 +200,12 @@ function card(project: Project, now: number, options: { sticker: string; version
     ${options.sticker ? html`<span class="sticker">${options.sticker}</span>` : ""}
     <h3><a class="visit" href="${project.url}" target="_blank" rel="noopener">${project.title}</a></h3>
     <p class="domain">${domainOf(project.url)}</p>
-    ${project.description ? html`<p class="description">${project.description}</p>` : ""}
-    ${project.details ? detailsOf(project.details) : ""}
-    ${tags.length ? html`<p class="tags">${tags.map((tag) => html`<a href="/?tag=${encodeURIComponent(tag)}" data-tag="${tag}">${tag}</a>`)}</p>` : ""}
     <p class="meta">
       ${personLink(project.author)}${others.length ? html` avec ${others.map((other, index) => html`${index ? ", " : ""}${other}`)}` : ""}, <time datetime="${new Date(project.createdAt).toISOString()}">${shortDate(project.createdAt, now)}</time>
     </p>
+    ${project.description ? html`<p class="description">${project.description}</p>` : ""}
+    ${project.details ? detailsOf(project.details) : ""}
+    ${tags.length ? html`<p class="tags">${tags.map((tag) => html`<a href="/?tag=${encodeURIComponent(tag)}" data-tag="${tag}">${tag}</a>`)}</p>` : ""}
     ${
       project.madeWith || project.codeUrl || options.canEdit
         ? html`<p class="extras">
@@ -241,6 +275,9 @@ export function gallery(options: {
   const tags = countTags(projects.map(tagsOf));
 
   return html`
+    ${hero}
+    <div class="board">
+    <div class="list">
     ${notice ? html`<p class="notice" role="status">${notice}</p>` : ""}
     ${invitations.map(
       (project) => html`<section class="invitation" aria-label="Invitation">
@@ -251,13 +288,13 @@ export function gallery(options: {
         </div>
       </section>`,
     )}
-    <h1 class="tally">
+    <h2 class="tally">
       <span class="gallery-title">Projets de la classe</span>
       <span role="status" aria-atomic="true">
         <span class="total">${projects.length}</span>
         <span class="results"></span>
       </span>
-    </h1>
+    </h2>
     ${
       news.length > 0 && lastVisit !== null
         ? html`<p class="news">${news.map(([count, one, many], index) => html`${index ? " et " : ""}<mark>${plural(count, one, many)}</mark>`)} ${since(lastVisit, now)}</p>`
@@ -298,7 +335,9 @@ export function gallery(options: {
         </ul>
       </section>`,
     )}
-    <aside id="panel" aria-label="Projet sélectionné" data-push-key="${pushKey}"></aside>`;
+    </div>
+    <aside id="panel" aria-label="Projet sélectionné" data-push-key="${pushKey}"></aside>
+    </div>`;
 }
 
 export function signInPage({ next, error }: { next: string; error?: string }): Markup {

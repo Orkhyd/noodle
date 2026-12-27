@@ -8,27 +8,30 @@ const apple = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform ===
 const ALERTS = "alertes";
 const alerts = document.querySelector("#alerts");
 const followed = new Set();
-/** The button on screen: { id, name, button, note }. */
-let shown = null;
+const controls = new Map();
 
 const BLOCKED = "Les notifications sont bloquées pour ce site. Autorise-les dans les réglages du navigateur, puis réessaie.";
 
 function paint() {
   for (const card of cards) card.classList.toggle("followed", followed.has(card.id));
-  if (!shown) return;
-  const on = followed.has(shown.id);
-  const [off, active] = shown.id === ALERTS ? [alerts.dataset.label, "Alertes activées"] : ["Suivre", "Suivi"];
-  shown.button.textContent = on ? active : off;
-  shown.button.setAttribute("aria-pressed", String(on));
-  const start = shown.id === ALERTS ? "Recevoir une notification dans ce navigateur" : "Recevoir une notification à chaque nouvelle version";
-  shown.button.title = on ? "Ne plus recevoir ces notifications" : start;
+  for (const id of controls.keys()) paintControl(id);
+}
+
+function paintControl(id) {
+  const button = controls.get(id);
+  const on = followed.has(id);
+  const [off, active] = id === ALERTS ? [alerts.dataset.label, "Alertes activées"] : ["Suivre", "Suivi"];
+  button.textContent = on ? active : off;
+  button.setAttribute("aria-pressed", String(on));
+  const start = id === ALERTS ? "Recevoir une notification dans ce navigateur" : "Recevoir une notification à chaque nouvelle version";
+  button.title = on ? "Ne plus recevoir ces notifications" : start;
 }
 
 /** The button for one project, and the line under it that says what happened. */
 export function followControl(id, name) {
   const button = Object.assign(document.createElement("button"), { type: "button", className: "button quiet follow" });
   const note = Object.assign(document.createElement("p"), { className: "follow-note", role: "status" });
-  shown = { id, name, button, note };
+  controls.set(id, button);
   button.addEventListener("click", async () => {
     button.disabled = true;
     const say = (text) => (note.textContent = text);
@@ -40,7 +43,7 @@ export function followControl(id, name) {
     button.disabled = false;
     paint();
   });
-  paint();
+  paintControl(id);
   return { button, note };
 }
 
