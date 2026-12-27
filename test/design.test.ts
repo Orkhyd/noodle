@@ -204,7 +204,7 @@ test("gallery and project editor", async (t) => {
     assert.equal(await page.locator(".noodle.word.large").isVisible(), true);
   });
 
-  await t.test("a whole row picks its project, and its focus ring goes round the row", async () => {
+  await t.test("a whole row picks its project, and focus adds no second outline", async () => {
     await go("/");
     for (const id of [2, 4]) {
       await page.locator(`#projet-${id} .shot`).click();
@@ -213,12 +213,48 @@ test("gallery and project editor", async (t) => {
     }
     await search.press("ArrowDown");
     await page.keyboard.press("ArrowDown");
-    const ring = await page.locator(".card:has(.visit:focus)").evaluate((card) => {
-      const { width, height, outlineStyle } = getComputedStyle(card, "::after");
-      return { outlineStyle, wide: Number.parseFloat(width) / card.clientWidth, high: Number.parseFloat(height) / card.clientHeight };
+    const drawn = await page.locator(".card:has(.visit:focus)").evaluate((card) => ({
+      extra: getComputedStyle(card, "::after").content,
+      title: getComputedStyle(card.querySelector(".visit")!).textDecorationLine,
+    }));
+    assert.deepEqual(drawn, { extra: "none", title: "underline" });
+  });
+
+  await t.test("the keyboard reaches everything, on any layout", async () => {
+    await go("/");
+    const key = (name: string, shiftKey = false) => page.evaluate(([key, shiftKey]) => {
+      (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true }));
+    }, [name, shiftKey] as const);
+    await page.evaluate(() => {
+      window.open = () => null;
+      document.addEventListener("click", (event) => {
+        const link = (event.target as Element).closest<HTMLAnchorElement>("a.open");
+        if (!link) return;
+        event.preventDefault();
+        document.body.dataset.opened = link.href;
+      }, true);
     });
-    assert.equal(ring.outlineStyle, "solid");
-    assert.ok(ring.wide > 0.6 && ring.high > 0.9, JSON.stringify(ring));
+    for (const [name, title] of [["j", "Studio"], ["ArrowDown", "Piano"], ["k", "Studio"], ["G", "Jardin"], ["j", "Jardin"], ["g", "Atlas"]] as const) {
+      await key(name);
+      assert.deepEqual(await current.allTextContents(), [title], name);
+    }
+    await key("j");
+    await key("o");
+    assert.equal(await page.locator("body").getAttribute("data-opened"), "https://example.org/1");
+    await key("/", true);
+    assert.equal(await page.locator("#search:focus").count(), 1);
+    await page.keyboard.type("jk");
+    assert.equal(await search.inputValue(), "jk");
+    await search.clear();
+    await key("?");
+    assert.equal(await page.locator("dialog").count(), 0);
+    await key("Escape");
+    assert.equal(await page.locator(".visit:focus").count(), 1);
+    await key("?", true);
+    assert.equal(await page.getByRole("dialog", { name: "Raccourcis clavier" }).isVisible(), true);
+    await page.keyboard.press("Escape");
+    await page.locator("dialog").waitFor({ state: "detached" });
+    assert.equal(await page.locator(".visit:focus").count(), 1);
   });
 
   await t.test("the noodle pours itself on arrival, then leaves the finished drawing", async () => {

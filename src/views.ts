@@ -120,11 +120,11 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
   ${home ? html`<link rel="preload" href="/cooper.woff2" as="font" type="font/woff2" crossorigin>` : ""}
-  <link rel="stylesheet" href="/style.css?v=9">
+  <link rel="stylesheet" href="/style.css?v=10">
   ${home ? html`<script type="module" src="/pour.js"></script>
-  ${["gl", "strand", "noodle", "wordmark", "tint", "carousel", "follow"].map((name) => html`<link rel="modulepreload" href="/${name}.js">`)}
+  ${["gl", "strand", "noodle", "wordmark", "tint", "carousel", "follow", "keys"].map((name) => html`<link rel="modulepreload" href="/${name}.js">`)}
   <script type="module" src="/hero.js?v=8"></script>` : ""}
-  <script type="module" src="/panel.js?v=7"></script>
+  <script type="module" src="/panel.js?v=8"></script>
   <script type="module" src="/app.js?v=5"></script>
   <script type="module" src="/theme.js"></script>
 </head>

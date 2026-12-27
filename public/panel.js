@@ -1,6 +1,7 @@
 import { carousel } from "/carousel.js";
 import { followControl } from "/follow.js";
 import { calm } from "/gl.js";
+import { listenToKeys, showHelp } from "/keys.js";
 import { goTo, measure, narrow, watch } from "/strand.js";
 import { wearColours } from "/tint.js";
 
@@ -19,15 +20,19 @@ function start() {
 
   let selected = null;
   let active = null;
+  let naming = 0;
 
   const visible = () => cards.filter((card) => !card.hidden);
   const linkedCard = () => cards.find((card) => !card.hidden && card.id === location.hash.slice(1));
   const siteOf = (card) => ({ href: card.querySelector(".visit").dataset.href, target: "_blank", rel: "noopener" });
 
-  function select(card, explicit = false) {
+  function select(card, explicit = false, hurried = false) {
     if (explicit || (card && card !== cards[0]) || location.hash.startsWith("#projet-")) {
       const hash = card ? `#${card.id}` : "";
-      if (hash !== location.hash) history.replaceState(null, "", location.pathname + location.search + hash);
+      clearTimeout(naming);
+      naming = setTimeout(() => {
+        if (hash !== location.hash) history.replaceState(null, "", location.pathname + location.search + hash);
+      }, hurried ? 200 : 0);
     }
     if (selected === card) return;
     release();
@@ -41,7 +46,7 @@ function start() {
     button.ariaExpanded = "true";
     panel.ariaLabel = `Aperçu de ${button.textContent}`;
     panel.scrollTop = 0;
-    show(card, explicit && !calm.matches);
+    show(card, explicit && !hurried && !calm.matches);
   }
 
   function release() {
@@ -187,20 +192,39 @@ function start() {
     }).observe(card.querySelector(".shot"), { childList: true });
   }
 
-  addEventListener("keydown", (event) => {
-    if (narrow.matches || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (event.key === "Escape" && selected && event.target.closest("#panel, .visit")) return selected.querySelector(".visit").focus();
-    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (!step || !event.target.matches("body, #search, .visit")) return;
+  const press = (selector) => stage.querySelector(selector)?.click() ?? false;
+  const reach = (card, repeat) => {
+    if (!card) return false;
+    select(card, true, repeat);
+    card.querySelector(".visit").focus({ focusVisible: true, preventScroll: true });
+    card.scrollIntoView({ block: "nearest" });
+  };
+  const step = (by) => ({ target, repeat }) => {
+    if (target.closest("#panel") && panel.scrollHeight > panel.clientHeight + 1) return false;
     const list = visible();
-    const from = event.target.matches("#search") ? -1 : list.indexOf(event.target.closest(".card") ?? selected);
-    const next = list[Math.max(0, Math.min(list.length - 1, from + step))];
-    if (!next || (from < 0 && step < 0)) return;
-    event.preventDefault();
-    select(next, true);
-    next.querySelector(".visit").focus({ focusVisible: true, preventScroll: true });
-    next.scrollIntoView({ block: "nearest" });
-  });
+    const from = target.matches("#search") ? -1 : list.indexOf(target.closest(".card") ?? selected);
+    return reach(list[Math.max(0, Math.min(list.length - 1, from + by))], repeat);
+  };
+  const wide = (action) => (event) => (narrow.matches ? false : action(event));
+  const actions = {
+    next: step(1),
+    previous: step(-1),
+    first: () => reach(visible()[0]),
+    last: () => reach(visible().at(-1)),
+    nextImage: () => press(".arrow.next"),
+    previousImage: () => press(".arrow.back"),
+    open: () => press(".open"),
+    code: () => press(selected?.dataset.kind === "code" ? ".open" : ".code"),
+    follow: () => press(".follow"),
+    search: () => document.querySelector("#search").select(),
+    help: showHelp,
+    back: ({ target }) => (selected && target.closest("#panel, .visit, #search") ? selected.querySelector(".visit").focus({ preventScroll: true }) : false),
+  };
+  listenToKeys(Object.fromEntries(Object.entries(actions).map(([name, action]) => [name, wide(action)])));
+  const hint = make("button", "keys-hint", { type: "button", ariaLabel: "Raccourcis clavier" });
+  hint.append(make("kbd", "", { textContent: "?" }), "Raccourcis");
+  hint.addEventListener("click", showHelp);
+  document.querySelector(".period").before(hint);
   document.addEventListener("filtered", () => {
     measure();
     if (narrow.matches) {

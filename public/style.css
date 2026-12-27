@@ -345,6 +345,22 @@ body:has(.cards) .foot { margin: 40px calc(72 * var(--u)) 0; }
 .follow[aria-pressed="true"]::before { mask-image: var(--bell-on); }
 .followed h3::after { width: 0.95em; height: 0.95em; margin-left: 5px; color: var(--muted); mask-image: var(--bell-on); vertical-align: -0.12em; }
 
+kbd { display: inline-grid; place-items: center; min-width: 26px; height: 26px; padding: 0 7px; border-radius: 6px; background: var(--raised); box-shadow: 0 0 0 1px var(--line), 0 2px 0 1px var(--line); color: var(--ink); font-family: inherit; font-size: 0.82rem; font-weight: 600; line-height: 1; }
+.keys-hint { display: none; }
+@media (min-width: 1180.02px) and (hover: hover) {
+  .keys-hint { position: relative; z-index: 2; display: flex; gap: 9px; align-items: center; width: fit-content; height: 30px; margin: -3px 13px -27px auto; padding: 0; border: 0; background: none; color: var(--muted); font-size: 0.94rem; }
+  .keys-hint:hover { color: var(--ink); }
+}
+.keys { width: min(92vw, 460px); max-height: 92dvh; padding: 0; border: 0; border-radius: 20px; background: var(--bg); color: var(--ink); box-shadow: 0 16px 70px #0006; }
+.keys::backdrop { background: #100d2080; }
+.keys > div { display: grid; gap: 18px; padding: 24px 26px; }
+.keys h2 { font-size: 1.4rem; font-weight: 700; letter-spacing: -0.03em; }
+.keys dl { display: grid; grid-template-columns: auto 1fr; gap: 12px 22px; align-items: center; margin: 0; }
+.keys dt { display: flex; gap: 6px; align-items: center; }
+.keys dt span { margin: 0 2px; color: var(--muted); font-size: 0.9rem; }
+.keys dd { margin: 0; }
+.keys .button { justify-self: end; }
+
 /* Picture of a site, or its title on a colour */
 .shot { position: relative; aspect-ratio: 16 / 10; overflow: hidden; border-radius: 12px; background: var(--tint); color: #15181c; box-shadow: 0 0 0 1px var(--line); }
 .shot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 0; }
@@ -442,7 +458,7 @@ body:has(.cards) .foot { margin: 40px calc(72 * var(--u)) 0; }
   .period + .period { margin-top: 18px; }
   .period-label { padding-bottom: 6px; transform: translateY(var(--down, 0)); }
   .glow { position: absolute; left: calc(130 * var(--u)); top: 0; z-index: 0; width: calc(444 * var(--u)); border-radius: 16px; background: var(--pale); transform: translateY(calc(var(--down, 0px) - 50%)); }
-  .cards .card { display: grid; grid-template-columns: var(--thumb) minmax(0, 1fr) auto; column-gap: var(--gap); align-items: center; min-height: 85px; padding: 11px 12px 11px var(--edge); cursor: pointer; scroll-margin-block: 24px; transform: translateY(var(--down, 0)); }
+  .cards .card { display: grid; grid-template-columns: var(--thumb) minmax(0, 1fr) auto; column-gap: var(--gap); align-items: center; min-height: 85px; padding: 11px 12px 11px var(--edge); cursor: pointer; scroll-margin-block: calc(var(--filter-height, 66px) + 14px) 24px; transform: translateY(var(--down, 0)); }
   .cards .shot { grid-row: 1 / 3; box-shadow: 0 0 0 4px var(--frame); border-radius: 8px; transform: translateX(calc(24 * var(--u) * var(--share, 0))) scale(calc(1 + 0.14 * var(--share, 0))); }
   .cards .card.selected .shot { box-shadow: 0 0 0 4px var(--frame), 0 0 0 7px var(--ink); }
   .cards .cover { inset: 0; padding: 7px 8px; font-size: 0.7rem; }
@@ -452,7 +468,8 @@ body:has(.cards) .foot { margin: 40px calc(72 * var(--u)) 0; }
   .cards .visit { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
   .card:hover .visit { text-decoration: underline; text-underline-offset: 3px; }
   .cards .visit::before { display: none; }
-  .cards .card:has(.visit:focus-visible)::after { content: ""; position: absolute; inset: 0 0 0 calc(130 * var(--u)); border-radius: 16px; outline: 3px solid var(--ink); outline-offset: -3px; pointer-events: none; }
+  .cards .card:has(.visit:focus-visible) .shot { box-shadow: 0 0 0 4px var(--frame), 0 0 0 7px var(--ink); }
+  .cards .visit:focus-visible { text-decoration: underline 2.5px; text-underline-offset: 4px; }
   .cards .meta { grid-area: 2 / 2; align-self: start; }
   .cards .sticker { grid-area: 1 / 3 / 3; }
   .card > .extras { display: none; }
