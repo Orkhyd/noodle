@@ -358,6 +358,27 @@ test("gallery and project editor", async (t) => {
     await page.unroute("**/three/**");
   });
 
+  await t.test("reloading further down the page neither pours the noodle nor drops the bowl out of sight", async () => {
+    await page.setViewportSize({ width: 1440, height: 400 });
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    const asked: string[] = [];
+    const note = (request: { url(): string }) => asked.push(new URL(request.url()).pathname);
+    await go("/");
+    await page.waitForSelector(".noodle.word.large.drawn");
+    await page.evaluate(() => scrollTo({ top: 1e5, behavior: "instant" }));
+    await page.waitForTimeout(200);
+    page.on("request", note);
+    await page.reload();
+    await page.waitForSelector(".noodle.word.large.drawn", { state: "attached", timeout: 1000 });
+    await page.waitForTimeout(400);
+    assert.ok(await page.evaluate(() => scrollY > 300));
+    assert.equal(asked.includes("/ramen.js"), false);
+    await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
+    await page.waitForFunction(() => document.querySelector(".hero.flat, .bowl:not([hidden])"));
+    page.off("request", note);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+  });
+
   await t.test("phones show a short list, and one project opens at a time", async () => {
     for (const width of [390, 320]) {
       await page.setViewportSize({ width, height: 844 });

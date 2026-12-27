@@ -137,8 +137,18 @@ brand.addEventListener("click", async (event) => {
 
 play();
 
+const inView = (node) => new Promise((resolve) => {
+  const observer = new IntersectionObserver((entries) => {
+    if (!entries.some(({ isIntersecting }) => isIntersecting)) return;
+    observer.disconnect();
+    resolve();
+  });
+  observer.observe(node);
+});
+
 async function serve() {
   await drawn;
+  await inView(document.querySelector(".hero .sparks"));
   import("/ramen.js").catch(() => document.querySelector(".hero")?.classList.add("flat"));
 }
 if (document.querySelector(".hero")) {

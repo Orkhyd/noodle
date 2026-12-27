@@ -483,7 +483,8 @@ kbd { display: inline-grid; place-items: center; min-width: 26px; height: 26px; 
   .board { --thumb: clamp(76px, calc(101 * var(--u)), 112px); --gap: calc(24 * var(--u)); display: grid; grid-template-columns: calc(574 * var(--u)) minmax(0, 1fr); column-gap: calc(16 * var(--u)); align-items: start; padding: 16px calc(39 * var(--u)) 18px 0; }
   .tally, .news, .notice, .invitation, .filters, .period-label, .no-match { margin-left: calc(var(--edge) + var(--thumb) + var(--gap)); margin-right: 12px; }
   .filters { position: sticky; top: 0; z-index: 3; }
-  .filters.stuck::before { content: ""; position: absolute; inset: 0 -12px 0 calc(-1 * (var(--edge) + var(--thumb) + var(--gap))); z-index: -1; background: linear-gradient(var(--bg) calc(100% - 14px), transparent); }
+  .filters::before { content: ""; position: absolute; inset: 0 -12px -16px calc(-1 * (var(--edge) + var(--thumb) + var(--gap))); z-index: -1; background: linear-gradient(var(--bg) calc(100% - 34px), transparent); opacity: 0; pointer-events: none; transition: opacity 0.12s ease-out; }
+  .filters.stuck::before { opacity: 1; transition-duration: 0.28s; }
   .tally { font-size: clamp(1.15rem, calc(29 * var(--u)), 1.95rem); }
   .period + .period { margin-top: 18px; }
   .period-label { padding-bottom: 6px; transform: translateY(var(--down, 0)); }

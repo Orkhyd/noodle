@@ -51,6 +51,7 @@ function pour(hero, resolve) {
   const begin = -box.left / scale - 40;
   let head = begin;
   let seen = 0;
+  let place = 0;
 
   const lay = (stroke) => {
     const drawn = Math.min(stroke.length, head - stroke.from);
@@ -83,11 +84,13 @@ function pour(hero, resolve) {
   const step = (now) => {
     const past = seen ? now - seen : 17;
     seen = now;
+    const leap = Math.abs(scrollY - place) > 300;
+    place = scrollY;
     const end = refresh(strokes);
     const goal = Math.min(end, seam + Math.max(0, (tall - top) / scale - word.viewBox.baseVal.height + 300));
     const whole = goal - begin;
     head += ((whole * 1.43) / DURATION) * smooth(Math.max(0, goal - head) / whole) * (past > LATE ? 17 : past);
-    if (head >= goal || calm.matches || innerWidth < wide || document.documentElement.clientWidth !== wide) return finish();
+    if (leap || head >= goal || calm.matches || innerWidth < wide || document.documentElement.clientWidth !== wide) return finish();
     pen.setTransform(1, 0, 0, 1, 0, 0);
     pen.globalCompositeOperation = "source-over";
     pen.clearRect(0, 0, canvas.width, canvas.height);
