@@ -1,5 +1,5 @@
 import { calm, onceAFrame } from "/gl.js";
-import { ease, noodle, weight } from "/noodle.js";
+import { blend, ease, freeze, noodle, weight } from "/noodle.js";
 
 export const narrow = matchMedia("(max-width: 820px)");
 const ROOM = 9;
@@ -26,6 +26,9 @@ let trip = null;
 let drawnAt = 0;
 let touched = [];
 let chosen = null;
+let laid = null;
+let stream = null;
+export const FLOW = 340;
 
 const drawing = () => drawings[narrow.matches ? "small" : "large"];
 
@@ -88,7 +91,6 @@ function pose() {
   const { shape, parts } = drawing();
   drawnAt = scrollY;
   const top = scrollY + board.getBoundingClientRect().top - origin;
-  const window = [(scrollY - top - innerHeight * 1.5) / scale, (scrollY - top + innerHeight * 2.5) / scale];
   let places = stops;
   if (!narrow.matches && shown.length) {
     moveRows();
@@ -100,7 +102,15 @@ function pose() {
       return { top: stop.top + shift, bottom: stop.bottom + shift };
     });
   }
-  const paths = shape.strand({ stops: places, u, pull, ...column, window });
+  laid = shape.frame({ stops: places, u, pull, ...column });
+  if (stream) {
+    const t = stream.start ? Math.min(1, (performance.now() - stream.start) / FLOW) : 0;
+    if (stream.shape === shape && t < 1) laid = blend(stream.from, laid, 1 - (1 - t) ** 3);
+    else stream = null;
+  }
+  const spare = innerHeight * (trip || stream ? 0.15 : 1.5);
+  const window = [(scrollY - top - spare) / scale, (scrollY - top + innerHeight + spare) / scale];
+  const paths = shape.trace(laid, window);
   for (const [part, nodes] of Object.entries(parts)) for (const node of nodes) node.setAttribute("d", paths[part]);
 }
 
@@ -129,6 +139,22 @@ const advance = onceAFrame((now) => {
   }
   pose();
 });
+
+export function hold() {
+  stream = laid && { from: freeze(laid), shape: drawing().shape, start: 0 };
+}
+
+export function flow() {
+  if (!stream) return;
+  stream.start = performance.now();
+  const mine = stream;
+  const step = () => {
+    if (stream !== mine) return;
+    pose();
+    if (stream === mine) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
 
 export function goTo(card, moving = true, hurried = false) {
   const phone = narrow.matches;

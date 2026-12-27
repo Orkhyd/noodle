@@ -280,6 +280,45 @@ test("gallery and project editor", async (t) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
   });
 
+  await t.test("filtering slides the rows and pours the noodle into its new shape, even when typing fast", async () => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await go("/");
+    await page.waitForSelector(".noodle.word.large.drawn");
+    await page.waitForTimeout(500);
+    const lengths = await page.evaluate(async () => {
+      const line = document.querySelector<SVGPathElement>('.thread.large .body[data-part="line"]')!;
+      const field = document.querySelector<HTMLInputElement>("#search")!;
+      const type = (value: string) => {
+        field.value = value;
+        field.dispatchEvent(new Event("input"));
+      };
+      const seen = [line.getTotalLength()];
+      const watch = async (frames: number) => {
+        for (let i = 0; i < frames; i++) {
+          await new Promise(requestAnimationFrame);
+          seen.push(line.getTotalLength());
+        }
+      };
+      type("Jar");
+      await watch(6);
+      type("Jardin");
+      await watch(6);
+      type("");
+      await watch(60);
+      return seen;
+    });
+    const spread = Math.max(...lengths) - Math.min(...lengths);
+    const biggest = Math.max(...lengths.slice(1).map((length, i) => Math.abs(length - lengths[i]!)));
+    assert.ok(spread > 30, `the noodle only changed by ${spread}`);
+    assert.ok(biggest < spread * 0.6 || biggest < 60, `the noodle jumped by ${biggest} of ${spread}`);
+    assert.equal(await page.locator(".ghosts").count(), 0);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.reload();
+    await page.waitForTimeout(300);
+    const settled = await page.locator('.thread.large .body[data-part="line"]').evaluate((line) => (line as SVGPathElement).getTotalLength());
+    assert.ok(Math.abs(lengths.at(-1)! - settled) < 3, `the noodle rests at ${lengths.at(-1)} instead of ${settled}`);
+  });
+
   await t.test("the bowl appears once drawn, and its flat drawing replaces it without 3D", async () => {
     await go("/");
     await page.waitForFunction(() => document.querySelector(".hero.flat, .bowl:not([hidden])"));

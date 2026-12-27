@@ -75,54 +75,84 @@ function curveOf(points) {
   return { at, path, length, end: segments.length };
 }
 
-function besideRows({ stops, u, middle, bend }) {
-  const mids = stops.map(({ top, bottom }) => (top + bottom) / 2);
-  const n = mids.length;
-  const start = Math.min(680, mids[0]);
-  const i = clamp(Math.floor(u), 0, Math.max(0, n - 2));
-  const gap = n > 1 ? mids[i + 1] - mids[i] : 85;
-  const centre = mids[i] + gap * (u - i);
-  const spread = clamp(gap * 0.68, 50, 84);
-  const side = (j) => middle + (j % 2 ? 11 : -11);
-  const last = mids[n - 1];
-  let j = 0;
-  const waves = (y) => {
-    if (y < mids[j]) j = 0;
-    while (j < n - 1 && y > mids[j + 1]) j++;
-    const below = j < n - 1 ? mids[j + 1] : last + 85;
-    return mix(side(j), side(j + 1), ease((y - mids[j]) / (below - mids[j])));
-  };
-  const x = (y) => mix(waves(y), middle + bend, Math.exp(-((Math.abs(y - centre) / spread) ** 2.5)));
-  const lead = weight(0, u) * (1 - ease((mids[0] - start) / 90));
-  const slope = (x(start + 2) - x(start)) / 2;
-  const sweep = `C${text(96 - 10 * lead, 485, x(start) - slope * 105 - 30 * (1 - lead), start - 105, x(start), start)}`;
-  return { x, start, sweep, end: last + 88, tip: 24, step: 4 };
+const middles = (stops) => stops.map(({ top, bottom }) => (top + bottom) / 2);
+
+const beside = {
+  tip: 24,
+  step: 10,
+  frame({ stops, u, middle, bend }) {
+    const mids = middles(stops);
+    const n = mids.length;
+    if (!n) return { at: { start: 680, end: 740, centre: 680, spread: 84, lead: 0, middle, bend: 0 }, waves: () => middle };
+    const start = Math.min(680, mids[0]);
+    const i = clamp(Math.floor(u), 0, Math.max(0, n - 2));
+    const gap = n > 1 ? mids[i + 1] - mids[i] : 85;
+    const side = (j) => middle + (j % 2 ? 11 : -11);
+    const last = mids[n - 1];
+    let j = 0;
+    const waves = (y) => {
+      if (y < mids[j]) j = 0;
+      while (j < n - 1 && y > mids[j + 1]) j++;
+      const below = j < n - 1 ? mids[j + 1] : last + 85;
+      return mix(side(j), side(j + 1), ease((y - mids[j]) / (below - mids[j])));
+    };
+    const lead = weight(0, u) * (1 - ease((mids[0] - start) / 90));
+    return { at: { start, end: last + 88, centre: mids[i] + gap * (u - i), spread: clamp(gap * 0.68, 50, 84), lead, middle, bend }, waves };
+  },
+  curve: ({ at, waves }) => (y) => mix(waves(y), at.middle + at.bend, Math.exp(-((Math.abs(y - at.centre) / at.spread) ** 2.5))),
+  sweep({ start, lead }, x) {
+    const slope = (x(start + 2) - x(start)) / 2;
+    return [96 - 10 * lead, 485, x(start) - slope * 105 - 30 * (1 - lead), start - 105, x(start), start];
+  },
+};
+
+const EDGE = 18;
+const behind = {
+  tip: 14,
+  step: 7,
+  frame({ stops, u, pull = 1 }) {
+    const n = stops.length;
+    if (!n) return { at: { start: 404, end: 450, top: 460, bottom: 460, first: 0, pull: 0 }, waves: () => EDGE + 2 };
+    const i = clamp(Math.floor(u), 0, Math.max(0, n - 2));
+    const next = stops[i + 1] ?? stops[i];
+    const start = Math.min(404, stops[0].top - 56);
+    const mids = middles(stops);
+    const side = (j) => 74 + (j % 2 ? 22 : -22);
+    let j = 0;
+    const waves = (y) => {
+      if (y < mids[j]) j = 0;
+      while (j < n - 1 && y > mids[j + 1]) j++;
+      let base = side(0);
+      if (y >= mids[0]) {
+        const from = j === n - 1 ? mids[j] : stops[j].bottom - 24;
+        const until = j === n - 1 ? stops[j].bottom + 60 : stops[j + 1].top + 24;
+        base = mix(side(j), side(j + 1), ease((y - from) / (until - from)));
+      }
+      return mix(EDGE + 2, base, ease((y - stops[0].top + 34) / 44));
+    };
+    return { at: { start, end: stops[n - 1].bottom + 40, top: mix(stops[i].top, next.top, u - i), bottom: mix(stops[i].bottom, next.bottom, u - i), first: weight(0, u), pull }, waves };
+  },
+  curve: ({ at, waves }) => (y) => mix(waves(y), EDGE, ease((y - at.top + 40 + 40 * at.first) / 48) * ease((at.bottom + 40 - y) / 48) * at.pull),
+  sweep: ({ start }, x) => [44, 313, 20, start - 59, x(start), start],
+};
+
+export function blend(from, to, t) {
+  const at = Object.fromEntries(Object.entries(to.at).map(([name, value]) => [name, mix(from.at[name], value, t)]));
+  return { at, waves: (y) => mix(from.waves(y), to.waves(y), t) };
 }
 
-function behindCards({ stops, u, pull = 1 }) {
-  const EDGE = 18;
-  const n = stops.length;
-  const i = clamp(Math.floor(u), 0, Math.max(0, n - 2));
-  const next = stops[i + 1] ?? stops[i];
-  const top = mix(stops[i].top, next.top, u - i);
-  const bottom = mix(stops[i].bottom, next.bottom, u - i);
-  const start = Math.min(404, stops[0].top - 56);
-  const mids = stops.map((stop) => (stop.top + stop.bottom) / 2);
-  const side = (j) => 74 + (j % 2 ? 22 : -22);
-  let j = 0;
-  const waves = (y) => {
-    if (y < mids[j]) j = 0;
-    while (j < n - 1 && y > mids[j + 1]) j++;
-    let base = side(0);
-    if (y >= mids[0]) {
-      const from = j === n - 1 ? mids[j] : stops[j].bottom - 24;
-      const until = j === n - 1 ? stops[j].bottom + 60 : stops[j + 1].top + 24;
-      base = mix(side(j), side(j + 1), ease((y - from) / (until - from)));
-    }
-    return mix(EDGE + 2, base, ease((y - stops[0].top + 34) / 44));
+export function freeze({ at, waves }) {
+  const STEP = 6;
+  const low = at.start - STEP;
+  const dots = Array.from({ length: Math.max(2, Math.ceil((at.end - low) / STEP) + 2) }, (_, i) => waves(low + i * STEP));
+  return {
+    at,
+    waves(y) {
+      const place = clamp((y - low) / STEP, 0, dots.length - 1.001);
+      const i = Math.floor(place);
+      return mix(dots[i], dots[i + 1], place - i);
+    },
   };
-  const x = (y) => mix(waves(y), EDGE, ease((y - top + 40 + 40 * weight(0, u)) / 48) * ease((bottom + 40 - y) / 48) * pull);
-  return { x, start, sweep: `C${text(44, 313, 20, start - 59, x(start), start)}`, end: stops[n - 1].bottom + 40, tip: 14, step: 6 };
 }
 
 export function noodle(kind) {
@@ -154,19 +184,28 @@ export function noodle(kind) {
   });
   const seam = path(end - 0.1, end);
 
-  function strand(options) {
-    if (!options.stops.length) return { line: seam, tip: `M${text(...at(end))}h.1` };
-    const { x, start, sweep, end: bottom, tip, step } = (small ? behindCards : besideRows)(options);
-    const [from, to] = options.window ?? [-Infinity, Infinity];
+  const way = small ? behind : beside;
+  const unlaid = { line: seam, tip: `M${text(...at(end))}h.1` };
+
+  function trace(frame, [from, to] = [-Infinity, Infinity]) {
+    const { tip, step } = way;
+    const { start, end: bottom } = frame.at;
+    const x = way.curve(frame);
     const column = (a, b) => {
-      const dots = [];
-      for (let y = a; y < b; y += step) dots.push(text(x(y), y));
-      return dots.join("L");
+      if (!(a < b)) return "";
+      let d = text(x(a), a);
+      let [px, py] = [x(a), a];
+      for (let y = a + step; y < b; y += step) {
+        const now = x(y);
+        d += `Q${text(px, py, (px + now) / 2, (py + y) / 2)}`;
+        [px, py] = [now, y];
+      }
+      return `${d}L${text(px, py)}`;
     };
     const top = Math.max(start, from);
     const body = column(top, Math.min(bottom - 8, to));
     const rest = body && `${top > start ? "M" : "L"}${body}`;
-    return { line: seam + sweep + rest, tip: `M${column(bottom - tip, bottom)}` };
+    return { line: `${seam}C${text(...way.sweep(frame.at, x))}${rest}`, tip: `M${column(bottom - tip, bottom)}` };
   }
 
   const shelf = [];
@@ -180,7 +219,9 @@ export function noodle(kind) {
     pieces,
     tail: { line: piece(tail - 0.01, end), shine: piece(tail - 0.1, end), shade: piece(tail + 0.12, tail + 1.3), from: length(tail - 0.01), shineFrom: length(tail - 0.1), shadeFrom: length(tail + 0.12), round: false, ring: false },
     seamFrom: length(end - 0.1),
-    strand,
+    unlaid,
+    frame: way.frame,
+    trace,
     shelfAt: (x) => shelf.reduce((best, dot) => (Math.abs(dot[0] - x) < Math.abs(best[0] - x) ? dot : best))[1] - (small ? 7 : 17),
   };
 }

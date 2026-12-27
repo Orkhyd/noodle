@@ -2,8 +2,9 @@ import { carousel } from "/carousel.js";
 import { followControl } from "/follow.js";
 import { calm } from "/gl.js";
 import { listenToKeys, showHelp } from "/keys.js";
-import { goTo, measure, narrow, watch } from "/strand.js";
+import { FLOW, flow, goTo, hold, measure, narrow, watch } from "/strand.js";
 import { wearColours } from "/tint.js";
+import { snapshot } from "/shuffle.js";
 
 const cards = [...document.querySelectorAll(".cards .card")];
 const board = document.querySelector(".board");
@@ -285,11 +286,23 @@ function start() {
   hint.append(make("kbd", "", { textContent: "?" }), "Raccourcis");
   hint.addEventListener("click", showHelp);
   document.querySelector(".period").before(hint);
+  let shuffle = null;
+  document.addEventListener("filtering", () => {
+    if (calm.matches) return;
+    shuffle = snapshot(board, cards, FLOW);
+    hold();
+  });
   document.addEventListener("filtered", () => {
     measure();
     if (narrow.matches) {
       if (active?.hidden) activate(null, false);
-    } else if (!selected || selected.hidden) select(visible()[0] ?? null);
+    } else if (!selected || selected.hidden) {
+      select(visible()[0] ?? null);
+      if (shuffle && selected) stage.animate([{ opacity: 0.55 }, { opacity: 1 }], { duration: 200 });
+    }
+    shuffle?.();
+    if (shuffle) flow();
+    shuffle = null;
   });
   narrow.addEventListener("change", arrange);
   addEventListener("hashchange", () => {

@@ -58,9 +58,9 @@ const wordmark = html`<svg viewBox="10 -2 944 269" fill="currentColor" aria-hidd
 </svg>`;
 
 function drawing(kind: "large" | "small"): Markup {
-  const { width, height, pieces, tail, seamFrom, strand } = noodle(kind);
+  const { width, height, pieces, tail, seamFrom, unlaid } = noodle(kind);
   const stroke = (name: string, d: string, from: number, part = "") => html`<path class="${name}" data-from="${from.toFixed(1)}" d="${d}"${part ? raw(` data-part="${part}"`) : ""}/>`;
-  const { line, tip } = strand({ stops: [] });
+  const { line, tip } = unlaid;
   const loose = (name: string) => html`${stroke(`${name} round`, tip, 0, "tip")}${stroke(name, line, seamFrom, "line")}`;
   const layers = [...pieces, tail].map((piece) => {
     const end = `${piece.round ? " round" : ""}${piece.ring ? " ring" : ""}`;
@@ -120,12 +120,12 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
   ${home ? html`<link rel="preload" href="/cooper.woff2" as="font" type="font/woff2" crossorigin>` : ""}
-  <link rel="stylesheet" href="/style.css?v=11">
+  <link rel="stylesheet" href="/style.css?v=12">
   ${home ? html`<script type="module" src="/pour.js"></script>
-  ${["gl", "strand", "noodle", "wordmark", "tint", "carousel", "follow", "keys"].map((name) => html`<link rel="modulepreload" href="/${name}.js">`)}
+  ${["gl", "strand", "noodle", "wordmark", "tint", "carousel", "follow", "keys", "shuffle"].map((name) => html`<link rel="modulepreload" href="/${name}.js">`)}
   <script type="module" src="/hero.js?v=8"></script>` : ""}
-  <script type="module" src="/panel.js?v=9"></script>
-  <script type="module" src="/app.js?v=5"></script>
+  <script type="module" src="/panel.js?v=10"></script>
+  <script type="module" src="/app.js?v=6"></script>
   <script type="module" src="/theme.js"></script>
 </head>
 <body>

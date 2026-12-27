@@ -45,7 +45,10 @@ if (search) {
     if (event.key === "Escape") closeTags(true);
   });
 
+  let ready = false;
   function apply() {
+    if (ready) document.dispatchEvent(new Event("filtering"));
+    ready = true;
     const typed = fold(search.value).trim();
     const wanted = authors.has(typed) ? [typed] : typed.split(/\s+/).filter(Boolean);
     let shown = 0;

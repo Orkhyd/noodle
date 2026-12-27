@@ -298,6 +298,8 @@ body:has(.cards) .foot { margin: 40px calc(72 * var(--u)) 0; }
   --soft: light-dark(#574532, #dccbb9);
 }
 .board { position: relative; }
+.board .ghosts { display: block; position: absolute; inset: 0; z-index: 1; margin: 0; padding: 0; pointer-events: none; }
+.board .ghosts .card { position: absolute; margin: 0; transform: none; }
 :is(.tally, .news, .notice, .invitation, .period-label, .no-match) { position: relative; z-index: 2; }
 .tally { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 1.8rem; font-weight: 700; line-height: 1.24; letter-spacing: -0.04em; }
 .tally [role="status"] { padding: 3px 9px; border-radius: 7px; background: var(--raised); color: var(--muted); font-size: 0.875rem; letter-spacing: 0; font-weight: 500; }
