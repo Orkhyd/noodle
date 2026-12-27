@@ -50,7 +50,7 @@ function solid(geometry, color, edge, width = 2.4) {
 }
 const strandOf = (points, radius) => solid(new T.TubeGeometry(new T.CatmullRomCurve3(points), 60, radius, 9), 0xffe3ac, 0xcf9447, 1.6);
 
-const rimLine = outline(0x0c0d10, 2.6);
+const rimLine = outline(0x2a1b13, 2.6);
 function bowlModel() {
   const R = 74;
   const bowl = new T.Group();
@@ -59,7 +59,7 @@ function bowlModel() {
   const inside = new T.LatheGeometry(new T.SplineCurve([V(R - 7, 1), V(62, -20), V(44, -42), V(0, -52)]).getPoints(20), 72);
   const band = new T.LatheGeometry([V(71.6, -14), V(73.4, -8)], 72);
   bowl.add(
-    new T.Mesh(shell, glossy(0x3d3d45)),
+    new T.Mesh(shell, glossy(0x5a4335)),
     new T.Mesh(shell, rimLine),
     new T.Mesh(inside, toon(0xf66b1e, T.DoubleSide)),
     new T.Mesh(band, new T.MeshBasicMaterial({ color: 0xffffff, side: T.DoubleSide })),

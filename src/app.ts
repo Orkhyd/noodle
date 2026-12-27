@@ -417,8 +417,8 @@ export function createApp(options: {
         lang: "fr",
         start_url: "/",
         display: "standalone",
-        background_color: "#17130e",
-        theme_color: "#17130e",
+        background_color: "#271d17",
+        theme_color: "#271d17",
         icons: [
           { src: "/icon-192.png?v=3", sizes: "192x192", type: "image/png" },
           { src: "/icon-512.png?v=3", sizes: "512x512", type: "image/png" },

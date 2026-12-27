@@ -99,7 +99,7 @@ function besideRows({ stops, u, middle, bend }) {
   return { x, start, sweep, end: last + 88, tip: 24, step: 4 };
 }
 
-function behindCards({ stops, u }) {
+function behindCards({ stops, u, pull = 1 }) {
   const EDGE = 18;
   const n = stops.length;
   const i = clamp(Math.floor(u), 0, Math.max(0, n - 2));
@@ -121,7 +121,7 @@ function behindCards({ stops, u }) {
     }
     return mix(EDGE + 2, base, ease((y - stops[0].top + 34) / 44));
   };
-  const x = (y) => mix(waves(y), EDGE, ease((y - top + 40 + 40 * weight(0, u)) / 48) * ease((bottom + 40 - y) / 48));
+  const x = (y) => mix(waves(y), EDGE, ease((y - top + 40 + 40 * weight(0, u)) / 48) * ease((bottom + 40 - y) / 48) * pull);
   return { x, start, sweep: `C${text(44, 313, 20, start - 59, x(start), start)}`, end: stops[n - 1].bottom + 40, tip: 14, step: 6 };
 }
 

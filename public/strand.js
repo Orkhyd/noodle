@@ -21,6 +21,7 @@ let scale = 1;
 let column = { middle: 103, bend: -53 };
 let origin = 0;
 let u = 0;
+let pull = 0;
 let trip = null;
 let drawnAt = 0;
 let touched = [];
@@ -47,10 +48,9 @@ export function measure() {
     column = { middle, bend: 24 - (0.57 * width) / scale - 19 };
   }
   const index = shown.indexOf(chosen);
-  if (!trip || index < 0) {
-    trip = null;
-    u = Math.max(0, index);
-  } else trip.to = index;
+  const last = Math.max(0, shown.length - 1);
+  if (trip) trip.to = index < 0 ? Math.min(trip.to, last) : index;
+  else u = index < 0 ? Math.min(u, last) : index;
   for (const card of all) place(card, 0, 0);
   touched = shown.map((_, i) => i);
   pose();
@@ -100,16 +100,28 @@ function pose() {
       return { top: stop.top + shift, bottom: stop.bottom + shift };
     });
   }
-  const paths = shape.strand({ stops: places, u, ...column, window });
+  const paths = shape.strand({ stops: places, u, pull, ...column, window });
   for (const [part, nodes] of Object.entries(parts)) for (const node of nodes) node.setAttribute("d", paths[part]);
 }
 
 const advance = onceAFrame((now) => {
   if (!trip) return;
+  if (trip.hurried) {
+    const left = (trip.to - u) * Math.exp(-Math.min(34, now - trip.seen) / 38);
+    trip.seen = now;
+    u = trip.to - left;
+    if (Math.abs(left) > 0.004) advance();
+    else {
+      u = trip.to;
+      trip = null;
+    }
+    return pose();
+  }
   const t = Math.min(1, (now - trip.start) / trip.time);
   const x = t - 1;
   const done = narrow.matches ? 1 + x ** 3 : 1 + 1.9 * x ** 3 + 0.9 * x * x;
   u = Math.max(-0.12, Math.min(shown.length - 0.88, trip.from + (trip.to - trip.from) * (t < 1 ? done : 1)));
+  pull = trip.pull + (trip.pullTo - trip.pull) * (t < 1 ? done : 1);
   if (t < 1) advance();
   else {
     u = trip.to;
@@ -118,40 +130,32 @@ const advance = onceAFrame((now) => {
   pose();
 });
 
-export function goTo(card, moving = true) {
-  const first = !chosen;
+export function goTo(card, moving = true, hurried = false) {
+  const phone = narrow.matches;
+  const first = phone ? !pull : !chosen;
   chosen = card;
-  glow.hidden = !card || narrow.matches;
+  glow.hidden = !card || phone;
   const index = shown.indexOf(card);
-  if (index < 0) return pose();
-  if (first || !moving || calm.matches) {
+  const pullTo = card ? 1 : 0;
+  if (index < 0 && !phone) return pose();
+  if (index >= 0 && first) u = index;
+  const to = index < 0 ? u : index;
+  if (!moving || calm.matches || (first && !phone)) {
     trip = null;
-    u = index;
+    u = to;
+    pull = pullTo;
     return pose();
   }
-  trip = { from: u, to: index, start: performance.now(), time: narrow.matches ? 420 : Math.min(560, 400 + 30 * Math.abs(index - u)) };
+  if (hurried) {
+    trip = { hurried, to, seen: trip?.seen ?? performance.now() - 16 };
+    return advance();
+  }
+  trip = { from: u, to, seen: performance.now(), pull, pullTo, start: performance.now(), time: phone ? 340 : Math.min(320, 230 + 20 * Math.abs(to - u)) };
   advance();
 }
 
-function nearest() {
-  const height = document.documentElement.scrollHeight;
-  if (scrollY < 8) return 0;
-  if (scrollY + innerHeight > height - 8) return shown.length - 1;
-  const top = scrollY + board.getBoundingClientRect().top - origin;
-  const y = (scrollY + innerHeight / 2 - top) / scale;
-  let [low, high] = [0, stops.length - 1];
-  while (low < high) {
-    const half = (low + high) >> 1;
-    if (stops[half].bottom < y) low = half + 1;
-    else high = half;
-  }
-  const far = (i) => (stops[i] ? Math.abs((stops[i].top + stops[i].bottom) / 2 - y) - (shown[i] === chosen ? 30 / scale : 0) : Infinity);
-  return [low - 1, low, low + 1].reduce((best, i) => (far(i) < far(best) ? i : best), low);
-}
-
-export function watch(inView) {
+export function watch() {
   const read = () => {
-    if (narrow.matches && shown.length) inView(shown[nearest()]);
     if (Math.abs(scrollY - drawnAt) > innerHeight * 0.5) pose();
   };
   const refresh = onceAFrame(() => {

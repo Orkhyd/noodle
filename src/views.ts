@@ -84,7 +84,7 @@ const drawings = [drawing("large"), drawing("small")];
 
 const hero = html`<div class="hero">
   ${drawings}
-  <h1><span>Régale-toi de</span> <span>ce qu’on a cook</span></h1>
+  <h1><span>Régale-toi avec</span> <span>ce qu’on a cook</span></h1>
   <svg class="sparks" viewBox="0 0 80 70" aria-hidden="true"><path d="M22 60L2 50M42 40L30 20M68 30L67 8"/></svg>
   <svg class="flat-bowl" viewBox="54 56 104 80" aria-hidden="true"><path d="M58.8 131C52.5 109.6 61.7 92 74.8 84L70.6 77.2L110.6 63.1L111.6 71C127 69.2 145 77 153.5 97.7C124 114.4 92.3 125.5 58.8 131Z"/><path class="stripe" d="${STRIPE}"/></svg>
   <canvas aria-hidden="true"></canvas>
@@ -104,7 +104,7 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   <meta name="robots" content="noindex">
   <meta name="color-scheme" content="${page.theme === "auto" ? "light dark" : page.theme}">
   <meta name="theme-color" media="${wornIn("light")}" content="#fff1d6">
-  <meta name="theme-color" media="${wornIn("dark")}" content="#17130e">
+  <meta name="theme-color" media="${wornIn("dark")}" content="#271d17">
   <meta name="theme-color" content="#f58021">
   <meta property="og:site_name" content="${site.name}">
   <meta property="og:title" content="Pose ton projet, teste ceux de la classe">
@@ -120,11 +120,11 @@ export function layout(site: Site, viewer: Viewer, page: { title?: string; path:
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
   ${home ? html`<link rel="preload" href="/cooper.woff2" as="font" type="font/woff2" crossorigin>` : ""}
-  <link rel="stylesheet" href="/style.css?v=10">
+  <link rel="stylesheet" href="/style.css?v=11">
   ${home ? html`<script type="module" src="/pour.js"></script>
   ${["gl", "strand", "noodle", "wordmark", "tint", "carousel", "follow", "keys"].map((name) => html`<link rel="modulepreload" href="/${name}.js">`)}
   <script type="module" src="/hero.js?v=8"></script>` : ""}
-  <script type="module" src="/panel.js?v=8"></script>
+  <script type="module" src="/panel.js?v=9"></script>
   <script type="module" src="/app.js?v=5"></script>
   <script type="module" src="/theme.js"></script>
 </head>

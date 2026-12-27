@@ -309,7 +309,7 @@ test("co-authors share a project once they accept", async () => {
   await zoe.send("/ajouter", { ...values, "coauteurs[]": ["", "2", "3", "4", "1", "99", "x"] });
   assert.deepEqual(store.teamOf(1), [{ id: 2, joined: false }, { id: 3, joined: false }]);
 
-  assert.doesNotMatch((await visitor().send("/")).body, /avec|t'invite|t&#39;invite/, "nobody is shown before they accept");
+  assert.doesNotMatch((await visitor().send("/")).body, /<\/a> avec |t'invite|t&#39;invite/, "nobody is shown before they accept");
   assert.equal((await tom.send("/projet/1/modifier")).status, 404);
   assert.match((await tom.send("/")).body, /<strong>Zoé<\/strong> t'invite[\s\S]*action="\/projet\/1\/rejoindre"/);
   assert.equal((await max.send("/projet/1/rejoindre", {})).status, 404);

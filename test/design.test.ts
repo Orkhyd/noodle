@@ -238,6 +238,10 @@ test("gallery and project editor", async (t) => {
       await key(name);
       assert.deepEqual(await current.allTextContents(), [title], name);
     }
+    for (const name of ["j", "j", "j", "k"]) await key(name);
+    assert.deepEqual(await current.allTextContents(), ["Piano"]);
+    await page.waitForFunction(() => document.querySelector("#panel h2")?.textContent === "Piano");
+    await key("g");
     await key("j");
     await key("o");
     assert.equal(await page.locator("body").getAttribute("data-opened"), "https://example.org/1");
@@ -286,20 +290,32 @@ test("gallery and project editor", async (t) => {
     await page.unroute("**/three/**");
   });
 
-  await t.test("phones show whole cards: the one in view is active, the rest opens on demand", async () => {
+  await t.test("phones show a short list, and one project opens at a time", async () => {
     for (const width of [390, 320]) {
       await page.setViewportSize({ width, height: 844 });
       await go("/");
       assert.equal(await page.locator("#panel").isVisible(), false);
-      assert.deepEqual(await page.locator(".card.active .visit").allTextContents(), ["Atlas"]);
+      const opened = page.locator(".card.active .visit");
+      const height = () => page.evaluate(() => document.querySelector<HTMLElement>(".cards")!.offsetHeight);
+      assert.equal(await opened.count(), 0);
+      assert.ok((await height()) < 4 * 90, `${await height()} px for four projects`);
+      await page.locator("#projet-1 .visit").tap();
+      assert.deepEqual(await opened.allTextContents(), ["Atlas"]);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
-      for (const button of await page.locator(".gestures > *, .filter-toggle, .top-actions .button").all()) {
+      for (const button of await page.locator(".active .gestures > *, .filter-toggle, .top-actions .button").all()) {
         assert.ok(((await button.boundingBox())?.height ?? 0) >= 42);
       }
-      await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
-      await page.waitForFunction(() => document.querySelector(".card.active .visit")?.textContent === "Jardin");
+      await page.locator("#projet-4 .visit").tap();
+      assert.deepEqual(await opened.allTextContents(), ["Jardin"]);
+      const { y, height: tall } = (await page.locator("#projet-4").boundingBox())!;
+      assert.ok(y >= 0 && y + tall <= 844, `the opened project spans ${y} to ${y + tall}`);
+      await page.locator("#projet-4 .visit").tap();
+      assert.equal(await opened.count(), 0);
     }
     const card = page.locator("#projet-2");
+    await card.locator(".visit").tap();
+    await page.reload();
+    assert.deepEqual(await page.locator(".card.active .visit").allTextContents(), ["Studio"]);
     assert.equal(await card.locator(".details").isVisible(), false);
     await card.locator(".more").tap();
     assert.equal(await card.locator(".details").isVisible(), true);
@@ -312,7 +328,7 @@ test("gallery and project editor", async (t) => {
     assert.equal(await page.locator(".gestures").count(), 0);
     assert.equal(await page.locator("#panel .follow").count(), 1);
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.waitForSelector(".gestures");
+    await page.waitForSelector(".gestures", { state: "attached" });
     assert.equal(await current.count(), 0);
   });
 

@@ -21,10 +21,19 @@ function start() {
   let selected = null;
   let active = null;
   let naming = 0;
+  let pressed = 0;
+  let waiting = 0;
 
   const visible = () => cards.filter((card) => !card.hidden);
   const linkedCard = () => cards.find((card) => !card.hidden && card.id === location.hash.slice(1));
   const siteOf = (card) => ({ href: card.querySelector(".visit").dataset.href, target: "_blank", rel: "noopener" });
+
+  function settle() {
+    if (!waiting) return;
+    clearTimeout(waiting);
+    waiting = 0;
+    if (selected) show(selected, false);
+  }
 
   function select(card, explicit = false, hurried = false) {
     if (explicit || (card && card !== cards[0]) || location.hash.startsWith("#projet-")) {
@@ -38,7 +47,9 @@ function start() {
     release();
     selected = card;
     panel.hidden = !card;
-    goTo(card, explicit);
+    goTo(card, explicit, hurried);
+    clearTimeout(waiting);
+    waiting = 0;
     if (!card) return about.replaceChildren();
     card.classList.add("selected");
     const button = card.querySelector(".visit");
@@ -46,7 +57,8 @@ function start() {
     button.ariaExpanded = "true";
     panel.ariaLabel = `Aperçu de ${button.textContent}`;
     panel.scrollTop = 0;
-    show(card, explicit && !hurried && !calm.matches);
+    if (hurried) waiting = setTimeout(settle, 110);
+    else show(card, explicit && !calm.matches);
   }
 
   function release() {
@@ -107,8 +119,8 @@ function start() {
     for (const extra of card.querySelectorAll(".extras a:not(.code)")) links.append(extra.cloneNode(true));
     about.replaceChildren(...[note, part(card, "description"), part(card, "tags"), links, part(card, "versions"), part(card, "details")].filter(Boolean));
     if (!animate) return;
-    screen.animate([{ opacity: 0.5, transform: "scale(.965) rotate(-.8deg)" }, { opacity: 1, transform: "none" }], { duration: 400, easing: "cubic-bezier(.3,1.4,.5,1)" });
-    about.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260 });
+    screen.animate([{ opacity: 0.6, transform: "scale(.975) rotate(-.5deg)" }, { opacity: 1, transform: "none" }], { duration: 220, easing: "cubic-bezier(.3,1.3,.5,1)" });
+    about.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160 });
   }
 
   function dress(card) {
@@ -132,15 +144,53 @@ function start() {
     for (const node of card.querySelectorAll(":scope > :is(.gestures, .follow-note), .carousel")) node.remove();
   }
 
-  function activate(card) {
-    if (active === card) return;
-    active?.classList.remove("active");
-    active = card;
-    goTo(card);
-    if (!card) return;
+  function morph(card, change) {
+    const shot = card.querySelector(".shot");
+    const [height, width] = [card.offsetHeight, shot.offsetWidth];
+    change();
+    if (calm.matches) return null;
+    const timing = { duration: 300, easing: "cubic-bezier(.2,.8,.2,1)" };
+    shot.animate([{ transformOrigin: "0 0", transform: `scale(${width / shot.offsetWidth})` }, { transformOrigin: "0 0", transform: "none" }], timing);
+    return card.animate([{ height: `${height}px`, overflow: "clip" }, { height: `${card.offsetHeight}px`, overflow: "clip" }], timing);
+  }
+
+  function fold(card) {
+    card.classList.remove("active", "open");
+    card.querySelector(".carousel")?.remove();
+    card.querySelector(".more")?.setAttribute("aria-expanded", "false");
+    card.querySelector(".visit").ariaExpanded = "false";
+  }
+
+  function unfold(card) {
     card.classList.add("active");
+    card.querySelector(".visit").ariaExpanded = "true";
+    const image = card.querySelector(".shot img");
+    if (image) image.loading = "eager";
     const media = JSON.parse(card.dataset.media);
-    if (media.length && !card.querySelector(".carousel")) card.querySelector(".shot").append(carousel(media, card.querySelector(".visit").textContent));
+    if (media.length) card.querySelector(".shot").append(carousel(media, card.querySelector(".visit").textContent));
+  }
+
+  function activate(card, moving = true) {
+    if (active === card) return;
+    const before = active;
+    active = card;
+    if (before && card && before.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING) {
+      const top = card.getBoundingClientRect().top;
+      fold(before);
+      scrollBy({ top: card.getBoundingClientRect().top - top, behavior: "instant" });
+    } else if (before) morph(before, () => fold(before));
+    const opening = card && (moving ? morph(card, () => unfold(card)) : unfold(card));
+    history.replaceState(null, "", `${location.pathname}${location.search}${card ? `#${card.id}` : ""}`);
+    measure();
+    goTo(card, moving);
+    if (!card) return;
+    const reveal = () => {
+      const { top, bottom } = card.getBoundingClientRect();
+      const hidden = Math.min(bottom + 14 - innerHeight, top - 14);
+      if (active === card && (hidden > 0 || top < 0)) scrollBy({ top: top < 0 ? top - 14 : hidden, behavior: calm.matches ? "instant" : "smooth" });
+    };
+    if (opening) opening.finished.then(reveal, () => {});
+    else reveal();
   }
 
   function arrange() {
@@ -148,8 +198,8 @@ function start() {
     for (const card of cards) {
       undress(card);
       const button = card.querySelector(".visit");
-      button.ariaLabel = `${narrow.matches ? openLabel(card) : "Aperçu de"} ${narrow.matches ? ": " : ""}${button.textContent}`;
-      button.ariaExpanded = narrow.matches ? null : "false";
+      button.ariaLabel = narrow.matches ? null : `Aperçu de ${button.textContent}`;
+      button.ariaExpanded = "false";
       if (narrow.matches) {
         button.removeAttribute("aria-controls");
         dress(card);
@@ -162,7 +212,10 @@ function start() {
       about.replaceChildren();
     }
     measure();
-    if (!narrow.matches) select(linkedCard() ?? visible()[0] ?? null);
+    if (!narrow.matches) return select(linkedCard() ?? visible()[0] ?? null);
+    goTo(null, false);
+    const linked = linkedCard();
+    if (linked) activate(linked, false);
   }
 
   for (const card of cards) {
@@ -175,15 +228,17 @@ function start() {
       if (event.button === 1) open();
     });
     button.addEventListener("click", (event) => {
-      if (narrow.matches || event.ctrlKey || event.metaKey || event.shiftKey) return open();
+      if (event.ctrlKey || event.metaKey || event.shiftKey) return open();
+      if (narrow.matches) return activate(active === card ? null : card);
       select(card, true);
+      settle();
       if (event.detail === 0) stage.querySelector("h2").focus({ preventScroll: true });
     });
     card.addEventListener("click", (event) => {
-      if (!narrow.matches && !event.target.closest("a, button")) select(card, true);
-    });
-    card.addEventListener("focusin", (event) => {
-      if (narrow.matches && event.target.matches(":focus-visible")) activate(card);
+      if (event.target.closest("a, button")) return;
+      if (!narrow.matches) select(card, true);
+      else if (active !== card) activate(card);
+      else if (event.target.closest(".shot") && !card.querySelector(".carousel")) open();
     });
     new MutationObserver((changes) => {
       if (changes.every(({ addedNodes, removedNodes }) => [...addedNodes, ...removedNodes].every((node) => node.className === "carousel"))) return;
@@ -192,18 +247,23 @@ function start() {
     }).observe(card.querySelector(".shot"), { childList: true });
   }
 
-  const press = (selector) => stage.querySelector(selector)?.click() ?? false;
-  const reach = (card, repeat) => {
+  const press = (selector) => {
+    settle();
+    return stage.querySelector(selector)?.click() ?? false;
+  };
+  const reach = (card) => {
     if (!card) return false;
-    select(card, true, repeat);
+    const now = performance.now();
+    select(card, true, now - pressed < 260);
+    pressed = now;
     card.querySelector(".visit").focus({ focusVisible: true, preventScroll: true });
     card.scrollIntoView({ block: "nearest" });
   };
-  const step = (by) => ({ target, repeat }) => {
+  const step = (by) => ({ target }) => {
     if (target.closest("#panel") && panel.scrollHeight > panel.clientHeight + 1) return false;
     const list = visible();
     const from = target.matches("#search") ? -1 : list.indexOf(target.closest(".card") ?? selected);
-    return reach(list[Math.max(0, Math.min(list.length - 1, from + by))], repeat);
+    return reach(list[Math.max(0, Math.min(list.length - 1, from + by))]);
   };
   const wide = (action) => (event) => (narrow.matches ? false : action(event));
   const actions = {
@@ -228,15 +288,16 @@ function start() {
   document.addEventListener("filtered", () => {
     measure();
     if (narrow.matches) {
-      if (!active || active.hidden) activate(visible()[0] ?? null);
+      if (active?.hidden) activate(null, false);
     } else if (!selected || selected.hidden) select(visible()[0] ?? null);
   });
   narrow.addEventListener("change", arrange);
   addEventListener("hashchange", () => {
-    if (!narrow.matches && (!location.hash || location.hash.startsWith("#projet-"))) select(linkedCard() ?? visible()[0] ?? null);
+    if (narrow.matches) return linkedCard() && activate(linkedCard());
+    if (!location.hash || location.hash.startsWith("#projet-")) select(linkedCard() ?? visible()[0] ?? null);
   });
   arrange();
-  watch(activate);
+  watch();
 }
 
 if (cards.length) start();
